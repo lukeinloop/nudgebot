@@ -10,14 +10,14 @@ import unittest
 import asyncio
 import os
 
-from database.backend import DBHandler
+from backend.backend import BackendConnection
 
 
 class TestBackend(unittest.TestCase):
     def setUp(self):
         super().setUp()
 
-        self.db = DBHandler("./test_database.sqlite", "./test_key.key")
+        self.db = BackendConnection("./test_database.sqlite", "./test_key.key")
         asyncio.run(self.db.connect())
         asyncio.run(self.db.initialize_db())
 
