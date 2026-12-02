@@ -1,8 +1,9 @@
 from datetime import datetime
 from time import time
 
-from pony.orm import Database, Required, Optional, PrimaryKey
+from pony.orm import Database, Required, Optional, PrimaryKey, db_session, set_sql_debug
 
+#TODO can we... move this somewhere else??? I don't like having big objects declared at the top like this...
 db = Database()
 
 # TODO: https://stackoverflow.com/questions/14461851/how-to-have-an-automatic-timestamp-in-sqlite
@@ -56,19 +57,20 @@ class Role(db.Entity):
     role = Required(str, max_len=20)
 
 
-class Enrollment(db.Entity):
-    """Enrollments model, used to match internal users to courses, and discord server snowflakes."""
+class DiscordGuild(db.Entity):
+    """TODO: docstring"""
 
-    # internal user ID (foreign key)
-    user_id = Required("InternalUser.id")
-    # canvas course ID (foreign key)
-    course_id = Required("CanvasCourse")
-    # a role from the Roles table (professor, student, TA, etc.)
-    role = Required("Role")
-    # discord server ID the command was run in
-    discord_server_id = Required(int)  # TODO this almost belongs in a separate table?
+    # guild (server) snowflake
+    guild_id = PrimaryKey(int)
+    # many-to-one (many channels in this one guild)
+    #TODO
 
-    updated_at = Required(datetime, default=time)
+
+class DiscordChannel(db.Entity):
+    """TODO: docstring"""
+
+    # uses internal id in case of channel ID conflicts (though I don't know if those are possible)
+    guild_id = Optional("DiscordGuild")
 
 
 class Assignment(db.Entity):
@@ -98,7 +100,40 @@ class Reminder(db.Entity):
     user_id = Required(int)  # TODO foreign key
     assignment_id = Required(int)  # TODO foreign key
     remind_at = Required(datetime)
-    sent = Required(bool)
+    sent = Required(bool, default=False)
+    # when the reminder was sent (or NULL if it was not sent)
     sent_at = Optional(datetime)
 
     updated_at = Required(datetime, default=time)
+
+
+class Announcement(db.Entity):
+    """TODO: docstring"""
+
+    user_id = Required(int) #TODO foreign key
+    course_id = Required(int) #TODO foreign key
+    guild_id = Required(int) #TODO foreign key
+    channel_id = Required(int) #TODO foreign key
+    ping = Optional(bool, default=True)
+    last_checked = Optional(datetime)
+
+    updated_at = Required(datetime, default=time)
+
+if __name__ == "__main__":
+    db.bind(provider='sqlite', filename=':memory:')
+    set_sql_debug(True)
+    db.generate_mapping(create_tables=True)
+
+    with db_session:
+        internal_user = InternalUser()
+        canvas_user = CanvasUser()
+        canvas_course = CanvasCourse()
+        server = DiscordGuild()
+        channel = DiscordChannel()
+        announcement = Announcement()
+        assignment = Assignment()
+
+        #TODO make roles
+        role = Role()
+
+        db.commit()
