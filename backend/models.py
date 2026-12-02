@@ -79,10 +79,10 @@ class DiscordGuild(db.Entity):
 class DiscordChannel(db.Entity):
     """TODO: docstring"""
 
-    # uses internal id in case of channel ID conflicts (though I don't know if those are possible)
-    guild_id = Required(DiscordGuild)
     # channel snowflake
-    channel_id = Required(int)
+    channel_id = PrimaryKey(int)
+    # guild the channel is in
+    guild_id = Required(DiscordGuild)
     #TODO: do we want to store any other data? perhaps some human-readable stuff for confirmation messages?
 
     # entity relationships
@@ -94,6 +94,9 @@ class DiscordChannel(db.Entity):
 
 class Assignment(db.Entity):
     """Assignment model for caching Canvas data."""
+
+    # should be taken from Canvas
+    assignment_id = PrimaryKey(int)
 
     # Canvas course ID, foreign key
     course_id = Required(CanvasCourse)
@@ -118,7 +121,7 @@ class Reminder(db.Entity):
     """Reminder model to keep track of when reminders are due, and which have already been sent."""
 
     # user the reminder is for
-    user_id = Required(User)
+    discord_id = Required(User)
     # assignment the reminder is for
     assignment_id = Required(Assignment)
 
@@ -143,9 +146,15 @@ class Announcement(db.Entity):
 
     # whether to ping (send an "@everyone") or not
     ping = Optional(bool, default=True)
+
+    # when the canvas course page was last checked for new announcements
     last_checked = Optional(datetime)
 
-    updated_at = Required(datetime, default=time)
+    updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
+
+
+
+# ===============================================================
 
 if __name__ == "__main__":
     db.bind(provider='sqlite', filename=':memory:')
