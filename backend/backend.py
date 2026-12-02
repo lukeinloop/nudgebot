@@ -16,7 +16,7 @@ user and Canvas credential operations.
 """
 
 from pony.orm import Database, db_session
-from models import *
+from backend.models import *
 from time import time
 from sys import maxsize
 

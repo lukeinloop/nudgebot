@@ -2,7 +2,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from bot.bot import assignments, client
+from bot.student_tools import AssignmentReminders
+from bot.bot import client
 
 
 class TestAssignments(unittest.IsolatedAsyncioTestCase):
@@ -87,7 +88,7 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
             "bot.bot.httpx.AsyncClient",
             return_value=mock_http_context
         ):
-            await assignments.callback(
+            await AssignmentReminders.assignments.callback(
                 self.interaction,
                 days=days,
                 course=course
@@ -155,7 +156,7 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
         with patch.object(
             client, "db", self.mock_db, create=True
         ):
-            await assignments.callback(
+            await AssignmentReminders.assignments.callback(
                 self.interaction,
                 days=7,
                 course=None

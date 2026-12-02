@@ -1,13 +1,13 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from poll_grader.poll import Poll
+from bot.professor_tools import PollToCanvasGrade
 
 START = datetime(2026, 10, 30, 12, 0, tzinfo=timezone.utc)
 
 
 def make_poll(minutes=10, points=2):
-    return Poll.create("Pick one", minutes, points, "123", "456", now=START)
+    return PollToCanvasGrade.Poll.create("Pick one", minutes, points, "123", "456", now=START)
 
 
 class TestPollCreate(unittest.TestCase):
@@ -29,7 +29,7 @@ class TestPollCreate(unittest.TestCase):
         for args in bad_inputs:
             with self.subTest(args=args):
                 with self.assertRaises(ValueError):
-                    Poll.create(*args, now=START)
+                    PollToCanvasGrade.Poll.create(*args, now=START)
 
 
 class TestPollTiming(unittest.TestCase):

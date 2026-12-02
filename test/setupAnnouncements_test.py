@@ -13,9 +13,9 @@ import random
 from unittest.mock import MagicMock, patch
 
 import discord
-from database.backend import DBHandler
-import bot
-from bot.bot import setup_announcements, NudgeBot
+from backend.backend import BackendConnection
+from bot.professor_tools import CanvasAnnouncements
+from bot.bot import NudgeBot
 
 import uuid
 
@@ -36,7 +36,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         # delete old test DB if it is still there
         Path(DB_PATH).unlink(missing_ok=True)
 
-        self.db = DBHandler(DB_PATH, "./test_key.key")
+        self.db = BackendConnection(DB_PATH, "./test_key.key")
         asyncio.run(self.db.connect())
         asyncio.run(self.db.initialize_db())
 
@@ -271,7 +271,7 @@ class TestSetupAnnouncements(unittest.TestCase):
 
         # with professor role, all correct input, should pass
         ret = asyncio.run(
-            setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements.callback(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
@@ -298,7 +298,7 @@ class TestSetupAnnouncements(unittest.TestCase):
 
         # with professor role, all correct input, should pass
         ret = asyncio.run(
-            setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements.callback(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
@@ -324,7 +324,7 @@ class TestSetupAnnouncements(unittest.TestCase):
 
         # guild field in self.interaction should be None, for instance, if run inside DMs
         ret = asyncio.run(
-            setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements.callback(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
@@ -350,7 +350,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         # this will in the future hopefully not be possible user-side, with proper autocomplete,
         # but just to be safe, /setup_announcements runs a check on it
         ret = asyncio.run(
-            setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements.callback(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 external_channel,
@@ -376,7 +376,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         self.fake_discord_server.get_member = dont_get_member
 
         ret = asyncio.run(
-            setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements.callback(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
@@ -399,7 +399,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         self.permissions = discord.Permissions(send_messages=False)
 
         ret = asyncio.run(
-            setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements.callback(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
@@ -419,7 +419,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         self.interaction.user = list(self.fake_discord_users.values())[3]
 
         ret = asyncio.run(
-            setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements.callback(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
@@ -441,7 +441,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         self.interaction.user = list(self.fake_discord_users.values())[4]
 
         ret = asyncio.run(
-            setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements.callback(
                 self.interaction,
                 self.fake_courses[1][
                     "course_id"
@@ -465,7 +465,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         self.interaction.user = list(self.fake_discord_users.values())[1]
 
         ret = asyncio.run(
-            setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements.callback(
                 self.interaction,
                 self.fake_courses[3]["course_id"],
                 self.fake_discord_channels[0],
@@ -491,7 +491,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         self.fake_discord_server.channels = []
 
         ret = asyncio.run(
-            setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements.callback(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
@@ -510,7 +510,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         self.interaction.user = None
 
         ret = asyncio.run(
-            setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements.callback(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
@@ -526,7 +526,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         bot.bot.client = None # type: ignore
 
         ret = asyncio.run(
-            setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements.callback(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],

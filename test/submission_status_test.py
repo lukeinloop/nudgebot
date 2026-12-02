@@ -3,9 +3,8 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
-
-from bot.bot import client, submissions
-from canvas.assignments import submission_status
+from bot.bot import client
+from bot.student_tools import SubmissionStatus
 
 
 class TestSubmissionStatus(unittest.TestCase):
@@ -17,30 +16,30 @@ class TestSubmissionStatus(unittest.TestCase):
             "due": self.deadline,
             "submitted_at": self.deadline - timedelta(hours=2),
         }
-        self.assertEqual(submission_status(assignment), "submitted")
+        self.assertEqual(SubmissionStatus.submission_status(assignment), "submitted")
 
     def test_valid_not_submitted(self):
         assignment = {"due": self.deadline, "submitted_at": None}
-        self.assertEqual(submission_status(assignment), "not_submitted")
+        self.assertEqual(SubmissionStatus.submission_status(assignment), "not_submitted")
 
     def test_invalid_null_assignment(self):
         with self.assertRaises(ValueError):
-            submission_status(None)
+            SubmissionStatus.submission_status(None)
 
     def test_invalid_missing_fields(self):
         with self.assertRaises(ValueError):
-            submission_status({"due": self.deadline})
+            SubmissionStatus.submission_status({"due": self.deadline})
 
     def test_boundary_exactly_at_deadline(self):
         assignment = {"due": self.deadline, "submitted_at": self.deadline}
-        self.assertEqual(submission_status(assignment), "submitted")
+        self.assertEqual(SubmissionStatus.submission_status(assignment), "submitted")
 
     def test_edge_just_after_deadline(self):
         assignment = {
             "due": self.deadline,
             "submitted_at": self.deadline + timedelta(seconds=1),
         }
-        self.assertEqual(submission_status(assignment), "late")
+        self.assertEqual(SubmissionStatus.submission_status(assignment), "late")
 
 
 class TestSubmissionsCommand(unittest.IsolatedAsyncioTestCase):
@@ -137,7 +136,7 @@ class TestSubmissionsCommand(unittest.IsolatedAsyncioTestCase):
             "bot.bot.httpx.AsyncClient",
             return_value=mock_http_context
         ):
-            await submissions.callback(
+            await SubmissionStatus.submissions.callback(
                 self.interaction,
                 days=days,
                 course=course
@@ -262,7 +261,7 @@ class TestSubmissionsCommand(unittest.IsolatedAsyncioTestCase):
         with patch.object(
             client, "db", self.mock_db, create=True
         ):
-            await submissions.callback(
+            await SubmissionStatus.submissions.callback(
                 self.interaction,
                 days=7,
                 course=None
