@@ -9,29 +9,29 @@ db = Database()
 # TODO: https://stackoverflow.com/questions/14461851/how-to-have-an-automatic-timestamp-in-sqlite
 
 
-class InternalUser(db.Entity):
-    """Internal user model, linking Discord and Canvas IDs."""
+#TODO: explain how these models work,
+# include a link to the documentation,
+# and also include a requirement for having: "updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')" at the end of it or something
+
+
+class User(db.Entity):
+    """User model for keeping track of Discord and Canvas IDs."""
 
     # discord snowflake ID of the user
-    discord_id = Required(int, unique=True)
-    # canvas user ID (NULL until canvas account linked), from CanvasUser table
-    canvas_id = Optional("CanvasUser")
-
-    updated_at = Required(datetime, default=time)
-
-
-class CanvasUser(db.Entity):
-    """Canvas user model, stores Canvas access token."""
-
-    # canvas user ID
-    canvas_id = Required(int, unique=True, fk_name="discord_id")
+    discord_id = PrimaryKey(int)
+    # canvas user ID (optional, can be filled out once the access token is stored)
+    canvas_id = Optional(int, unique=True)
     # canvas access token (generated from canvas settings page)
-    access_token = Required(str, max_len=72)
-    linked_at = Required(
-        datetime
-    )  # isn't this just when this entry is created? probably?
+    access_token = Required(str, unique=True, max_len=72)
 
-    updated_at = Required(datetime, default=time)
+    # entity relationships (PonyORM requires all relationships to be bi-directionally defined)
+    channels = Set("DiscordChannel")
+
+    courses = Set("CanvasCourse")
+    reminders = Set("Reminder")
+    announcements = Set("Announcement")
+
+    updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
 
 
 class CanvasCourse(db.Entity):
@@ -48,7 +48,12 @@ class CanvasCourse(db.Entity):
     # TODO FIXME we might have to get this from the Term object, and then do some math to assign it to a human-readable semester
     term = Required(int)
 
-    updated_at = Required(datetime, default=time)
+    # entity relationships:
+    users = Set(User)
+    assignments = Set("Assignment")
+    announcements = Set("Announcement")
+
+    updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
 
 
 class Role(db.Entity):
@@ -56,28 +61,42 @@ class Role(db.Entity):
 
     role = Required(str, max_len=20)
 
+    updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
+
 
 class DiscordGuild(db.Entity):
     """TODO: docstring"""
 
     # guild (server) snowflake
     guild_id = PrimaryKey(int)
-    # many-to-one (many channels in this one guild)
-    #TODO
+
+    # entity relationships (no need to have users directly related to guilds, as channels are)
+    channels = Set("DiscordChannel")
+
+    updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
 
 
 class DiscordChannel(db.Entity):
     """TODO: docstring"""
 
     # uses internal id in case of channel ID conflicts (though I don't know if those are possible)
-    guild_id = Optional("DiscordGuild")
+    guild_id = Required(DiscordGuild)
+    # channel snowflake
+    channel_id = Required(int)
+    #TODO: do we want to store any other data? perhaps some human-readable stuff for confirmation messages?
+
+    # entity relationships
+    users = Set(User)
+    announcements = Set("Announcement")
+
+    updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
 
 
 class Assignment(db.Entity):
     """Assignment model for caching Canvas data."""
 
     # Canvas course ID, foreign key
-    course_id = Required("CanvasCourse")
+    course_id = Required(CanvasCourse)
     # assignment title, from Canvas
     title = Required(str, max_len=255)
     # assignment description, from Canvas
@@ -85,35 +104,44 @@ class Assignment(db.Entity):
 
     # when the assignment is due, as listed in Canvas
     due_at = Required(datetime)
-    # optionally, when the reminder should be sent, if not the default based on when Canvas says it is due
-    reminder_date = Optional(datetime)
 
     # the last time the assignment was modified in Canvas (i.e. so we can check for an updated due date)
     last_modified = Required(datetime)
 
-    updated_at = Required(datetime, default=time)
+    # entity relationships
+    reminders = Set("Reminder")
+
+    updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
 
 
 class Reminder(db.Entity):
     """Reminder model to keep track of when reminders are due, and which have already been sent."""
 
-    user_id = Required(int)  # TODO foreign key
-    assignment_id = Required(int)  # TODO foreign key
+    # user the reminder is for
+    user_id = Required(User)
+    # assignment the reminder is for
+    assignment_id = Required(Assignment)
+
+    # defaults to 3 days before Canvas says it is due
     remind_at = Required(datetime)
-    sent = Required(bool, default=False)
+
     # when the reminder was sent (or NULL if it was not sent)
     sent_at = Optional(datetime)
 
-    updated_at = Required(datetime, default=time)
+    updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
 
 
 class Announcement(db.Entity):
     """TODO: docstring"""
 
-    user_id = Required(int) #TODO foreign key
-    course_id = Required(int) #TODO foreign key
-    guild_id = Required(int) #TODO foreign key
-    channel_id = Required(int) #TODO foreign key
+    # user the announcement is configured for (must be a professor)
+    discord_id = Required(User)
+    # course the announcement is configured for
+    course_id = Required(CanvasCourse)
+    # discord channel to send the announcement in
+    channel_id = Required(DiscordChannel)
+
+    # whether to ping (send an "@everyone") or not
     ping = Optional(bool, default=True)
     last_checked = Optional(datetime)
 
