@@ -1,22 +1,24 @@
+#TODO: standard file header
+
 from datetime import datetime
-from time import time
+from pony.orm import Database, Required, Optional, PrimaryKey, Set, db_session, set_sql_debug
 
-from pony.orm import Database, Required, Optional, PrimaryKey, db_session, set_sql_debug
-
-#TODO can we... move this somewhere else??? I don't like having big objects declared at the top like this...
 db = Database()
 
 # TODO: https://stackoverflow.com/questions/14461851/how-to-have-an-automatic-timestamp-in-sqlite
 
+"""This is the models.py file, which contains each of the PonyORM Models used in the code.
+This file takes the place of the previous raw SQL table definition that was in backend.py.
+PonyORM is an "advanced object-relational mapper. An ORM allows developers to work with the content of a database in the form of objects"
+The documentation can be found at: https://docs.ponyorm.org/index.html
 
-#TODO: explain how these models work,
-# include a link to the documentation,
-# and also include a requirement for having: "updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')" at the end of it or something
+An important requirement is for every model to contain a the line
+    `updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')`
+So we can keep track of when any row is touched by default.
+"""
 
 
 class User(db.Entity):
-    """User model for keeping track of Discord and Canvas IDs."""
-
     # discord snowflake ID of the user
     discord_id = PrimaryKey(int)
     # canvas user ID (optional, can be filled out once the access token is stored)
@@ -33,12 +35,19 @@ class User(db.Entity):
 
     updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
 
+    def __init__(self, discord_id: int, access_token: str, **kwargs):
+        """User model for keeping track of Discord and Canvas IDs
+
+        :param discord_id: Discord snowflake of the user (primary key)
+        :type discord_id: int
+        :param access_token: Canvas access token of the user
+        :type access_token: str
+        """
+        #TODO: re-add encryption
+        super().__init__(discord_id=discord_id, access_token=access_token, **kwargs)
+
 
 class CanvasCourse(db.Entity):
-    """Canvas course model, see:
-    https://developerdocs.instructure.com/services/canvas/resources/courses
-    """
-
     # the unique identifier of the course, from Canvas
     course_id = PrimaryKey(int, auto=False)
     # name of the course, from Canvas
@@ -55,18 +64,39 @@ class CanvasCourse(db.Entity):
 
     updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
 
+    def __init__(self, course_id: int, name: str, code: str, term: int, **kwargs):
+        """Canvas course model for caching Canvas "Course" API objects. See 
+            https://developerdocs.instructure.com/services/canvas/resources/courses
+
+        :param course_id: ID of the course, from Canvas
+        :type course_id: int
+        :param name: Name of the course, from Canvas
+        :type name: str
+        :param code: Course code, ex. "CS 3203"
+        :type code: str
+        :param term: Course term, ex. "Fa 2026"
+        :type term: int
+        """
+        super().__init__(course_id=course_id, name=name, code=code, term=term, **kwargs)
+
 
 class Role(db.Entity):
-    """Internal constant model for roles used in the enrollments table."""
+    role_id = PrimaryKey(int, auto=True)
 
     role = Required(str, max_len=20)
 
     updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
 
+    def __init__(self, role: str, **kwargs):
+        """Internal model for roles used in the enrollments table.
+
+        :param role: Role to create (ex 'student')
+        :type role: str
+        """
+        super().__init__(role=role, **kwargs)
+
 
 class DiscordGuild(db.Entity):
-    """TODO: docstring"""
-
     # guild (server) snowflake
     guild_id = PrimaryKey(int)
 
@@ -75,10 +105,16 @@ class DiscordGuild(db.Entity):
 
     updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
 
+    def __init__(self, guild_id: int, **kwargs):
+        """Model representing a discord guild, or 'server'.
+
+        :param guild_id: Discord snowflake ID of the guild
+        :type guild_id: int
+        """
+        super().__init__(guild_id=guild_id, **kwargs)
+
 
 class DiscordChannel(db.Entity):
-    """TODO: docstring"""
-
     # channel snowflake
     channel_id = PrimaryKey(int)
     # guild the channel is in
@@ -91,10 +127,18 @@ class DiscordChannel(db.Entity):
 
     updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
 
+    def __init__(self, channel_id: int, guild_id: int, **kwargs):
+        """Model representing a Discord text channel.
+
+        :param channel_id: Discord snowflake ID of the channel
+        :type channel_id: int
+        :param guild_id: Discord snowflake ID of the guild the channel is in
+        :type guild_id: int
+        """
+        super().__init__(channel_id=channel_id, guild_id=guild_id, **kwargs)
+
 
 class Assignment(db.Entity):
-    """Assignment model for caching Canvas data."""
-
     # should be taken from Canvas
     assignment_id = PrimaryKey(int)
 
@@ -116,6 +160,22 @@ class Assignment(db.Entity):
 
     updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
 
+    def __init__(self, assignment_id: int, course_id: int, title: str, due_at: datetime, last_modified: datetime, **kwargs):
+        """Model for caching Canvas Assignment API objects.
+
+        :param assignment_id: ID of the assignment, from Canvas
+        :type assignment_id: int
+        :param course_id: ID of the Canvas course the assignment belongs to
+        :type course_id: int
+        :param title: Name of the assignment
+        :type title: str
+        :param due_at: When the assignment is due, from Canvas
+        :type due_at: datetime
+        :param last_modified: When the assignment was last updated, from Canvas
+        :type last_modified: datetime
+        """
+        super().__init__(assignment_id=assignment_id, course_id=course_id, title=title, due_at=due_at, last_modified=last_modified, **kwargs)
+
 
 class Reminder(db.Entity):
     """Reminder model to keep track of when reminders are due, and which have already been sent."""
@@ -133,10 +193,20 @@ class Reminder(db.Entity):
 
     updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
 
+    def __init__(self, discord_id: int, assignment_id: int, remind_at: datetime, **kwargs):
+        """Reminder model to keep track of when reminders are due, and which have already been sent.
+
+        :param discord_id: Discord snowflake of the user the reminder is for.
+        :type discord_id: int
+        :param assignment_id: Assignment ID the reminder is for.
+        :type assignment_id: int
+        :param remind_at: When to send the reminder, in absolute time.
+        :type remind_at: datetime
+        """
+        super().__init__(discord_id=discord_id, assignment_id=assignment_id, remind_at=remind_at, **kwargs)
+
 
 class Announcement(db.Entity):
-    """TODO: docstring"""
-
     # user the announcement is configured for (must be a professor)
     discord_id = Required(User)
     # course the announcement is configured for
@@ -152,6 +222,20 @@ class Announcement(db.Entity):
 
     updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
 
+    def __init__(self, discord_id: int, course_id: int, channel_id: int, ping: bool = True, **kwargs):
+        """Model to keep track of Discord channels to send announcements for Courses in.
+
+        :param discord_id: Discord snowflake of the user who set the announcements up.
+        :type discord_id: int
+        :param course_id: Course the announcements are pulled from.
+        :type course_id: int
+        :param channel_id: Discord snowflake of the channel to send the announcements in.
+        :type channel_id: int
+        :param ping: Whether to @everyone when sending an announcement, defaults to True
+        :type ping: bool, optional
+        """
+        super().__init__(discord_id=discord_id, course_id=course_id, channel_id=channel_id, ping=ping, **kwargs)
+
 
 
 # ===============================================================
@@ -162,15 +246,22 @@ if __name__ == "__main__":
     db.generate_mapping(create_tables=True)
 
     with db_session:
-        internal_user = InternalUser()
-        canvas_user = CanvasUser()
-        canvas_course = CanvasCourse()
-        server = DiscordGuild()
-        channel = DiscordChannel()
-        announcement = Announcement()
-        assignment = Assignment()
+        user = User(discord_id=1, access_token="abcdefg")
+        canvas_course = CanvasCourse(course_id=2, name="test course", code="CS 3203", term=34)
 
-        #TODO make roles
-        role = Role()
+        db.commit()
+        
+        server = DiscordGuild(guild_id=1234567)
+        channel = DiscordChannel(guild_id=server.guild_id, channel_id=676767)
+
+        assignment = Assignment(assignment_id=314, course_id=canvas_course.course_id, title="Test Assignment", due_at=datetime.now(), last_modified=datetime.now())
+        db.commit()
+        
+        announcement = Announcement(discord_id=user.discord_id, course_id=canvas_course.course_id, channel_id=channel.channel_id)
+
+        # roles
+        student_role = Role(role="Student")
+        professor_role = Role(role="Professor")
+        ta_role = Role(role="TA")
 
         db.commit()
