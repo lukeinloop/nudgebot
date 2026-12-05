@@ -88,7 +88,7 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
             "bot.bot.httpx.AsyncClient",
             return_value=mock_http_context
         ):
-            await AssignmentReminders.assignments.callback(
+            await AssignmentReminders.assignments(
                 self.interaction,
                 days=days,
                 course=course
@@ -156,7 +156,7 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
         with patch.object(
             client, "db", self.mock_db, create=True
         ):
-            await AssignmentReminders.assignments.callback(
+            await AssignmentReminders.assignments(
                 self.interaction,
                 days=7,
                 course=None

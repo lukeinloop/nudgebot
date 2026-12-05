@@ -16,11 +16,17 @@ import discord
 from backend.backend import BackendConnection
 from bot.professor_tools import CanvasAnnouncements
 from bot.bot import NudgeBot
+from backend.models import db
 
 import uuid
 
 DB_PATH = "./test_database.sqlite"
 DEBUG = False
+
+# make db instance in memory (no self. because models defines a global db instance)
+db.bind(provider='sqlite', filename=':memory:')
+db.generate_mapping(create_tables=True)
+
 
 class TestSetupAnnouncements(unittest.TestCase):
     def setUp(self):
@@ -36,9 +42,8 @@ class TestSetupAnnouncements(unittest.TestCase):
         # delete old test DB if it is still there
         Path(DB_PATH).unlink(missing_ok=True)
 
-        self.db = BackendConnection(DB_PATH, "./test_key.key")
-        asyncio.run(self.db.connect())
-        asyncio.run(self.db.initialize_db())
+
+        self.backend = BackendConnection(db)
 
         # TODO what's the point of making a separate DB handler if we're just going to use the real one anyways?
         bot.bot.client.db = self.db  # type: ignore
@@ -79,11 +84,16 @@ class TestSetupAnnouncements(unittest.TestCase):
             random.randint(1000, 10000): MagicMock(discord.User, autospec=True),
         }
 
+        # fake canvas IDs
+        self.fake_canvas_ids = {}
+
         count = 0
         for id, user in self.fake_discord_users.items():
             count += 1
             user.id = id
             user.name = f"Test User {count}"
+
+            self.fake_canvas_ids[id] = random.randint(1, 99999)
 
         # add the bot as a user as well, so it gets added to the Guild / channels
         self.fake_discord_users[bot.bot.client.user.id] = bot.bot.client.user  # type: ignore
@@ -137,25 +147,15 @@ class TestSetupAnnouncements(unittest.TestCase):
 
         # ========= set up the test database with fake data =========
         # create fake users
-        self.fake_user_ids = []  # internal DB IDs
+        self.fake_users = []
         for id, fake_discord_user in self.fake_discord_users.items():
             # give them API tokens EXCEPT for user 4
             if "4" in fake_discord_user.name:
                 continue
 
-            internal_id = asyncio.run(
-                self.db.create_user(fake_discord_user.id, fake_discord_user.name)
-            )
+            user = self.backend.update_user(fake_discord_user.id, self.fake_access_tokens[id], self.fake_canvas_ids[id])
 
-            self.fake_user_ids.append(internal_id)
-
-            ret = asyncio.run(
-                self.db.add_api_key(
-                    fake_discord_user.id,
-                    "https://canvas.ou.edu/",
-                    self.fake_access_tokens[id],
-                )
-            )
+            self.fake_users.append(user)
 
         # create fake classes (as the enrollments table has a foreign key from the courses table)
         self.fake_courses = [
@@ -187,11 +187,9 @@ class TestSetupAnnouncements(unittest.TestCase):
 
         count = 0
         for course in self.fake_courses:
-            ret = asyncio.run(
-                self.db.add_course(
+            ret = self.backend.update_canvas_course(
                     course["course_id"], course["name"], course["code"], course["term"]
                 )
-            )
 
             if ret is not None:
                 count += 1
@@ -257,7 +255,7 @@ class TestSetupAnnouncements(unittest.TestCase):
     def tearDown(self) -> None:
         super().tearDown()
 
-        asyncio.run(self.db.close())
+        # asyncio.run(self.db.close())
         Path(DB_PATH).unlink(missing_ok=False)
 
         if DEBUG:
@@ -271,7 +269,7 @@ class TestSetupAnnouncements(unittest.TestCase):
 
         # with professor role, all correct input, should pass
         ret = asyncio.run(
-            CanvasAnnouncements.setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
@@ -298,7 +296,7 @@ class TestSetupAnnouncements(unittest.TestCase):
 
         # with professor role, all correct input, should pass
         ret = asyncio.run(
-            CanvasAnnouncements.setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
@@ -324,7 +322,7 @@ class TestSetupAnnouncements(unittest.TestCase):
 
         # guild field in self.interaction should be None, for instance, if run inside DMs
         ret = asyncio.run(
-            CanvasAnnouncements.setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
@@ -350,7 +348,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         # this will in the future hopefully not be possible user-side, with proper autocomplete,
         # but just to be safe, /setup_announcements runs a check on it
         ret = asyncio.run(
-            CanvasAnnouncements.setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 external_channel,
@@ -376,7 +374,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         self.fake_discord_server.get_member = dont_get_member
 
         ret = asyncio.run(
-            CanvasAnnouncements.setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
@@ -399,7 +397,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         self.permissions = discord.Permissions(send_messages=False)
 
         ret = asyncio.run(
-            CanvasAnnouncements.setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
@@ -419,7 +417,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         self.interaction.user = list(self.fake_discord_users.values())[3]
 
         ret = asyncio.run(
-            CanvasAnnouncements.setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
@@ -441,7 +439,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         self.interaction.user = list(self.fake_discord_users.values())[4]
 
         ret = asyncio.run(
-            CanvasAnnouncements.setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements(
                 self.interaction,
                 self.fake_courses[1][
                     "course_id"
@@ -465,7 +463,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         self.interaction.user = list(self.fake_discord_users.values())[1]
 
         ret = asyncio.run(
-            CanvasAnnouncements.setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements(
                 self.interaction,
                 self.fake_courses[3]["course_id"],
                 self.fake_discord_channels[0],
@@ -491,7 +489,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         self.fake_discord_server.channels = []
 
         ret = asyncio.run(
-            CanvasAnnouncements.setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
@@ -510,7 +508,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         self.interaction.user = None
 
         ret = asyncio.run(
-            CanvasAnnouncements.setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
@@ -526,7 +524,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         bot.bot.client = None # type: ignore
 
         ret = asyncio.run(
-            CanvasAnnouncements.setup_announcements.callback(
+            CanvasAnnouncements.setup_announcements(
                 self.interaction,
                 self.fake_courses[0]["course_id"],
                 self.fake_discord_channels[0],
