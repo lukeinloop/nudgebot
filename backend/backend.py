@@ -7,35 +7,13 @@ Copyright 2026 Group K: Luke Sewell, Janes Le, Daniel Brown. Not open source. Al
 """
 
 """
-Database access and initialization utilities for NudgeBot.
-
-This module provides the :class:`DBHandler` class which manages the
-SQLite database used by NudgeBot. It is responsible for establishing
-the database connection, creating the required tables, and performing
-user and Canvas credential operations.
+TODO: what does this file do ... ?
 """
+
+from datetime import timedelta
 
 from pony.orm import Database, db_session
 from backend.models import *
-from time import time
-from sys import maxsize
-
-# from cryptography.fernet import Fernet
-#
-# def encryption():
-#     # look for existing encryption key
-#     self.encryption_key: bytes
-#     try:
-#         with open(key_path, "rb") as key:
-#             self.encryption_key = key.read()
-#     # if there is no existing key, make a new one
-#     except FileNotFoundError as e:
-#         print("Existing encryption key not found, generating new one...")
-#         with open(key_path, "wb") as key:
-#             new_key = Fernet.generate_key()
-#             key.write(new_key)
-
-#             self.encryption_key = new_key
 
 
 class BackendConnection:
@@ -49,7 +27,7 @@ class BackendConnection:
     :type db_path: str
     """
 
-    def __init__(self, db: Database, key_path: str):
+    def __init__(self, db: Database):
         """
         Initialize database handler.
 
@@ -57,176 +35,271 @@ class BackendConnection:
 
         :param db_path: Path to the database file.
         :type db_path: str
-        :param key_path: Path to the key file used for encryption.
-        :type key_path: str
         """
 
         self.db = db
         # TODO any other init?
         # need to self.db.bind()
         # maybe self.db.connect() too
-
-
-    # TODO
-    def add_api_key(self, discord_id: int, canvas_base_url: str, token: str) -> None:
-        """
-        Store a Canvas API token for a Discord user.
-
-        First looks up the internal database user ID associated
-        with the given Discord ID. If the user exists, their Canvas
-        credentials are inserted into the canvas_credentials table.
-
-        :param discord_id: Discord snowflake ID of the user.
-        :type discord_id: int
-        :param canvas_base_url: Base URL of the user's Canvas instance.
-        :type canvas_base_url: str
-        :param token: Canvas personal access token.
-        :type token: str
-        """
-        pass
-        # TODO
+        # or maybe add a separate .init() function like we used to have...?
 
 
     @db_session
-    def create_user(self, discord_id: int) -> InternalUser | None:
-        """
-        Create a new Discord user in the database.
+    def update_user(self, discord_id: int, access_token: str, canvas_id: int|None = None) -> User:
+        """Creates a new User model instance in the database, or updates an existing one if one does not already exist.
 
-        :param discord_id: Discord snowflake ID of the user.
+        :param discord_id: Discord snowflake of the user.
         :type discord_id: int
-        :return: the InternalUser model that was created
-        :rtype: InternalUser
+        :param access_token: Canvas access token of the user.
+        :type access_token: str
+        :param canvas_id: Canvas ID of the user, defaults to None
+        :type canvas_id: int | None, optional
+        :return: The created or updated user instance.
+        :rtype: User
         """
 
         #TODO: input validation
+        
+        #TODO: exception handling
+        
+        user: User | None
+        user = User.get(discord_id=discord_id)
 
-        user = InternalUser(discord_id=discord_id)
+        if user is None:
+            # create a new one
+            user = User(discord_id, access_token, canvas_id=canvas_id)
+        
+        else:
+            # otherwise, update the user
+            user.discord_id = discord_id
+            user.access_token = access_token
+            user.canvas_id = canvas_id
+
+        #TODO: do we want to grab the user's canvas ID from the api? is that something that should even be passed in this function???
 
         self.db.commit()
 
         return user
 
-
     @db_session
-    def create_canvas_user(
-        self, discord_id: int, canvas_id: int, access_token: str
-    ) -> CanvasUser | None:
-        
-        #TODO: docstring
-        
-        # grab the associated internal user
-        internal_user = InternalUser.get(discord_id=discord_id)
+    #TODO: the primary key shouldn't be passable, right???
+    def update_canvas_course(self, course_id: int, name: str, code: str, term: int) -> CanvasCourse:
+        """Create a new canvas course in the database, or update an existing one if it exists.
 
-        # input validation
-        if not (0 < canvas_id < maxsize):
-            #TODO: throw an error?
-            return None
-        elif not (50 < len(access_token) < 80):
-            #TODO: throw an error?
-            return None
-
-        # actually make the entry
-        canvas_user = CanvasUser(
-            discord_id=internal_user.discord_id,
-            canvas_id=canvas_id,
-            access_token=access_token,
-            linked_at=time(),
-        )
-
-        self.db.commit()
-
-        return canvas_user
-
-
-    @db_session
-    def update_canvas_user(self, **kwargs) -> CanvasUser | None:
-        #TODO: docstring
-        canvas_user: CanvasUser
-
-        if "discord_id" in kwargs:
-            canvas_user = CanvasUser.get(discord_id=kwargs["discord_id"])
-        elif "canvas_id" in kwargs:
-            canvas_user = CanvasUser.get(canvas_id=kwargs["canvas_id"])
-        else:
-            return None
+        :param course_id: Canvas course ID.
+        :type course_id: int
+        :param name: Title of the course.
+        :type name: str
+        :param code: Course code, ex. "CS 3203"
+        :type code: str
+        :param term: TODO FIXME
+        :type term: int
+        :return: The newly created course object, or the updated one if it was updated.
+        :rtype: CanvasCourse
+        """
 
         #TODO: input validation
-        #TODO: update the information
+        #TODO: exception handling
+        #TODO: grab data from the canvas API???
 
-        self.db.commit()
+        course: CanvasCourse | None
+        course = CanvasCourse.get(course_id=course_id)
 
-        return canvas_user
+        if course is None:
+            course = CanvasCourse(course_id=course_id, name=name, code=code, term=term)
 
-
-    # courses
-    @db_session
-    def create_canvas_course(self, course_id: int, name: str, code: str, term: int) -> CanvasCourse | None:
-        #TODO docstring
-
-        # input validation
-        # check that the name is within bounds
-        if not (1 < len(name) < 100):
-            #TODO ??? what do we do here?
-            return None
-        # check that the code is reasonable
-        #TODO
-
-        # check that the term is reasonable
-        #TODO
-
-        course = CanvasCourse(course_id=course_id, name=name, code=code, term=term)
+        else:
+            #TODO: can you even update a primary key???
+            course.course_id = course_id
+            course.name = name
+            course.code = code
+            course.term = term
 
         self.db.commit()
 
         return course
 
-    #TODO: update_canvas_course()?
-
     #TODO: where and when do we make the Roles?
 
-    # enrollments
-    #TODO what is this even for lol
     @db_session
-    def create_enrollment(self, user_id: int, course_id: int, role: Role, discord_server_id: int) -> Enrollment | None:
-        #TODO docstring
+    def create_guild(self, guild_id: int) -> DiscordGuild:
+        """Create a new Discord Guild (server) in the database
+
+        :param guild_id: Discord snowflake ID of the guild (server)
+        :type guild_id: int
+        :return: A new discord guild model instance, or an existing one that matches the guild snowflake.
+        :rtype: DiscordGuild
+        """
 
         #TODO input validation
 
-        enrollment = Enrollment(user_id=user_id, course_id=course_id, role=role.role, discord_server_id=discord_server_id)
+        #TODO: check the discord API...?
+
+        guild: DiscordGuild | None
+        guild = DiscordGuild.get(guild_id=guild_id)
+
+        if guild is None:
+            guild = DiscordGuild(guild_id=guild_id)
+
+        else:
+            # Nothing to update here, really. Leastways I don't think there is
+            pass
+
+        return guild
+
+    # this one is just "create channel" because there is no information that should be updated,
+    @db_session
+    def create_channel(self, channel_id: int, guild_id: int) -> DiscordChannel:
+        """Create a new Discord channel instance in the database.
+
+        :param channel_id: Discord snowflake ID of the channel (unique to that channel)
+        :type channel_id: int
+        :param guild_id: Discord snowflake ID of the guild (server) the channel is in.
+        :type guild_id: int
+        :return: The new channel instance, or an existing one that matches the snowflake ID.
+        :rtype: DiscordChannel
+        """
+
+        #TODO input validation
+
+        #TODO check if the channel and guild actually exist...?
+
+        channel: DiscordChannel | None
+        channel = DiscordChannel.get(channel_id=channel_id)
+
+        if channel is None:
+            channel = DiscordChannel(channel_id=channel_id, guild_id=guild_id)
+
+        else:
+            #TODO: throw an error for trying to create an existing one...?
+            # might be better just to do nothing and have nothing change... this way you can get the channel?
+            pass
+
+        return channel
+
+    @db_session
+    def update_assignment(self, assignment_id: int, course_id: int, title: str, due_at: datetime, last_modified: datetime, description: str | None = None) -> Assignment:
+        """Creates a new assignment model in the database, or updates one if it already exists.
+
+        :param assignment_id: ID of the assignment from Canvas
+        :type assignment_id: int
+        :param course_id: ID of the course from Canvas
+        :type course_id: int
+        :param title: Assignment title
+        :type title: str
+        :param due_at: When Canvas says the assignment is due at.
+        :type due_at: datetime
+        :param last_modified: When Canvas says the assignment was last modified.
+        :type last_modified: datetime
+        :param description: Assignment description, defaults to None
+        :type description: str | None, optional
+        :return: The new or updated Assignment model
+        :rtype: Assignment
+        """
+
+        #TODO input validation
+
+        assignment: Assignment | None
+        assignment = Assignment.get(assignment_id=assignment_id)
+
+        # if the assignment doesn't exist, it must be new, so make a new one
+        if assignment is None:
+            assignment = Assignment(assignment_id=assignment_id, course_id=course_id, title=title, due_at=due_at, last_modified=last_modified, description=description)
+
+        # otherwise, update the updatable attributes
+        else:
+            assignment.title = title
+            assignment.description = description
+            assignment.due_at = due_at
+            assignment.last_modified = last_modified
 
         self.db.commit()
 
-        return enrollment
+        return assignment
 
-    # assignments
     @db_session
-    def create_assignment(self, course_id: int, title: str, due_at: datetime, description=None, reminder_date=None) -> Assignment | None:
-        #TODO docstring
+    def update_reminder(self, discord_id: int, assignment_id: int, remind_at: datetime | None = None, sent_at: datetime | None = None) -> Reminder:
+        """Creates a new reminder instance, or updates one if it already exists. The model doesn't have its own ID,
+        so they are identified by the unique combination of discord and assignment IDs, as each user cannot set more than
+        one reminder for each assignment. TODO: I think?
+
+        :param discord_id: Discord snowflake ID of the user the reminder is for.
+        :type discord_id: int
+        :param assignment_id: Assignment idenfitifer, from Canvas
+        :type assignment_id: int
+        :param remind_at: When to send the reminder, as an absolute time, defaults to 3 days before
+        :type remind_at: datetime | None, optional
+        :param sent_at: Update this field after you send the reminder, so we do not send it again, defaults to None
+        :type sent_at: datetime | None, optional
+        :return: The new or updated Reminder model instance.
+        :rtype: Reminder
+        """
 
         #TODO input validation
-
-        #TODO set the reminder date to a reasonable default value, if it is None
-
-        #TODO add an empty desc???
-
-        #TODO actually make the object
-
-        self.db.commit()
-
-        #TODO return object
-        return
-
-    # reminders
-    def create_reminder(self, user_id: int, assignment_id: int, remind_at: datetime) -> Reminder | None:
-        #TODO docstring
-
-        #TODO input validation
-
         #TODO validate that the user is actually in the class? is this something we want to do?
 
-        # obviously, it is not yet sent, as this function is creating it
-        reminder = Reminder(user_id=user_id, assignment_id=assignment_id, remind_at=remind_at, sent=False)
+        reminder: Reminder | None
+        # must search by both discord and assignment ID because reminders are otherwise not unique
+        reminder = Reminder.get(discord_id=discord_id, assignment_id=assignment_id)
+
+        # calculate a default reminder date if one was not provided
+        r_date: datetime
+        assignment = Assignment.get(assignment_id=assignment_id)
+
+        if assignment is None:
+            #TODO: throw an error or something, every reminder should have an assignment
+            r_date = datetime.now()
+        else:
+            # default to 3 days before it is due
+            r_date = assignment.due_at - timedelta(days=3)
+
+        # doesn't exist, make a new one
+        if reminder is None:
+            reminder = Reminder(discord_id=discord_id, assignment_id=assignment_id, remind_at=r_date)
+
+        else:
+            # update existing values
+            reminder.remind_at = remind_at
+            reminder.sent_at = sent_at
 
         self.db.commit()
 
         return reminder
+
+    @db_session
+    def update_announcement(self, discord_id: int, course_id: int, channel_id: int, last_checked: datetime | None, ping: bool = False) -> Announcement:
+        """Setup a new discord channel to send announcements in, or update one if it exists
+
+        :param discord_id: Discord snowflake ID of the user setting up the announcements.
+        :type discord_id: int
+        :param course_id: Course identifier from Canvas to check for announcements.
+        :type course_id: int
+        :param channel_id: Discord snowflake ID of the channel to send announcements in.
+        :type channel_id: int
+        :param last_checked: The last time Canvas was checked for new/udpated announcements.
+        :type last_checked: datetime | None
+        :param ping: Whether to @everyone when sending an announcement in the channel, defaults to False
+        :type ping: bool, optional
+        :return: The new or updated Announcement model instance.
+        :rtype: Announcement
+        """
+
+        #TODO input validation
+
+        #TODO error handling or something
+
+        announcement: Announcement | None
+        announcement = Announcement.get(discord_id=discord_id, course_id=course_id)
+
+        # make a new one if it doesn't exist
+        if announcement is None:
+            announcement = Announcement(discord_id=discord_id, course_id=course_id, channel_id=channel_id, ping=ping)
+
+        # otherwise, update existing values
+        else:
+            announcement.channel_id = channel_id
+            announcement.last_checked = last_checked
+            announcement.ping = ping
+
+        return announcement
+
