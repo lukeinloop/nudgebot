@@ -38,11 +38,6 @@ class BackendConnection:
         """
 
         self.db = db
-        # TODO any other init?
-        # need to self.db.bind()
-        # maybe self.db.connect() too
-        # or maybe add a separate .init() function like we used to have...?
-
 
     @db_session
     def update_user(self, discord_id: int, access_token: str, canvas_id: int|None = None) -> User:

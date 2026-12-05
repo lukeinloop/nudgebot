@@ -49,7 +49,7 @@ class NudgeBot(discord.Client):
         super().__init__(intents=intents)
 
         self.guild_id: discord.Object
-        self.db: BackendConnection
+        self.backend: BackendConnection
 
         self.tree = app_commands.CommandTree(self)
 
