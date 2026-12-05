@@ -9,8 +9,7 @@ from typing import Any, Awaitable, Callable, Mapping, Optional, TYPE_CHECKING
 import httpx
 
 
-# if TYPE_CHECKING:
-if True:
+if TYPE_CHECKING:
     from bot.bot import NudgeBot
 
 
