@@ -145,6 +145,8 @@ class BackendConnection:
             # Nothing to update here, really. Leastways I don't think there is
             pass
 
+        self.db.commit()
+
         return guild
 
     # this one is just "create channel" because there is no information that should be updated,
@@ -174,6 +176,8 @@ class BackendConnection:
             #TODO: throw an error for trying to create an existing one...?
             # might be better just to do nothing and have nothing change... this way you can get the channel?
             pass
+
+        self.db.commit()
 
         return channel
 
@@ -300,6 +304,8 @@ class BackendConnection:
             announcement.channel_id = channel_id
             announcement.last_checked = last_checked
             announcement.ping = ping
+
+        self.db.commit()
 
         return announcement
 
