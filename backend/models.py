@@ -235,33 +235,3 @@ class Announcement(db.Entity):
         :type ping: bool, optional
         """
         super().__init__(discord_id=discord_id, course_id=course_id, channel_id=channel_id, ping=ping, **kwargs)
-
-
-
-# ===============================================================
-
-if __name__ == "__main__":
-    db.bind(provider='sqlite', filename=':memory:')
-    set_sql_debug(True)
-    db.generate_mapping(create_tables=True)
-
-    with db_session:
-        user = User(discord_id=1, access_token="abcdefg")
-        canvas_course = CanvasCourse(course_id=2, name="test course", code="CS 3203", term=34)
-
-        db.commit()
-        
-        server = DiscordGuild(guild_id=1234567)
-        channel = DiscordChannel(guild_id=server.guild_id, channel_id=676767)
-
-        assignment = Assignment(assignment_id=314, course_id=canvas_course.course_id, title="Test Assignment", due_at=datetime.now(), last_modified=datetime.now())
-        db.commit()
-        
-        announcement = Announcement(discord_id=user.discord_id, course_id=canvas_course.course_id, channel_id=channel.channel_id)
-
-        # roles
-        student_role = Role(role="Student")
-        professor_role = Role(role="Professor")
-        ta_role = Role(role="TA")
-
-        db.commit()
