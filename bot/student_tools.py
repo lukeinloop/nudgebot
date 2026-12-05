@@ -54,14 +54,16 @@ class AssignmentReminders:
         await interaction.response.defer(ephemeral=True)
     
         # Get the user's Canvas API key
-        api_key = await self.bot.db.get_api_key(interaction.user.id)
+        user = self.bot.backend.get_user(interaction.user.id)
     
-        if not api_key:
+        if not user:
             await interaction.followup.send(
                 "You haven't linked your Canvas account yet. Use /link to get started.",
                 ephemeral=True,
             )
             return
+
+        api_key = user.access_token
     
         url = "https://canvas.ou.edu/api/v1/users/self/upcoming_events"
         headers = {"Authorization": f"Bearer {api_key}"}
@@ -203,10 +205,12 @@ class AssignmentReminders:
         :return: A list of matching Canvas course choices.
         :rtype: list[app_commands.Choice[str]]
         """
-        api_key = await self.bot.db.get_api_key(interaction.user.id)
+        user = self.bot.backend.get_user(interaction.user.id)
     
-        if not api_key:
+        if not user:
             return []
+
+        api_key = user.access_token
     
         url = "https://canvas.ou.edu/api/v1/courses"
         headers = {"Authorization": f"Bearer {api_key}"}
@@ -278,16 +282,18 @@ class AssignmentPriorityList:
         await interaction.response.defer(ephemeral=True)
 
         # Retrieve the user's Canvas API key by using their Discord user ID
-        api_key = await self.bot.db.get_api_key(interaction.user.id)
+        user = self.bot.backend.get_user(interaction.user.id)
 
         # If the user has not linked their Canvas account, notify them 
-        if not api_key:
+        if not user:
             await interaction.followup.send(
                 "You haven't linked your Canvas account yet. "
                 "Use /link to get started.",
                 ephemeral=True,
             )
             return
+
+        api_key = user.access_token
 
         # canvas api endpoints
         events_url = "https://canvas.ou.edu/api/v1/users/self/upcoming_events"
@@ -608,10 +614,10 @@ class SubmissionStatus:
     def __init__(self, bot: NudgeBot):
         self.bot = bot
 
-        self.bot.tree.command()(self.submissions)
+        command = self.bot.tree.command()(self.submissions)
 
-        self.submissions.autocomplete("course")(
-            self.assignments_course_autocomplete
+        command.autocomplete("course")(
+            AssignmentReminders.assignments_course_autocomplete
         )
     @app_commands.describe(
     days="Number of days before and after today to check",
@@ -639,14 +645,16 @@ class SubmissionStatus:
         """
         await interaction.response.defer(ephemeral=True)
 
-        api_key = await self.bot.db.get_api_key(interaction.user.id)
+        user = self.bot.backend.get_user(interaction.user.id)
 
-        if not api_key:
+        if not user:
             await interaction.followup.send(
                 "You haven't linked your Canvas account yet. Use /link to get started.",
                 ephemeral=True,
             )
             return
+
+        api_key = user.access_token
 
         headers = {"Authorization": f"Bearer {api_key}"}
         courses_url = "https://canvas.ou.edu/api/v1/courses"
