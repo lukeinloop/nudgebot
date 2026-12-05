@@ -1,21 +1,29 @@
 from __future__ import annotations
+import asyncio
+import os
 import discord
-from discord import app_commands
+from discord import Poll, app_commands
 from datetime import datetime, timedelta, timezone
-from typing import Optional
-from typing import TYPE_CHECKING
+from typing import Any, Awaitable, Callable, Mapping, Optional, TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from bot import NudgeBot
+import httpx
 
 
+# if TYPE_CHECKING:
+if True:
+    from bot.bot import NudgeBot
 
 
 class CanvasAnnouncements:
+    """The CanvasAnnouncements feature. It handles setting up the announcement (channel,
+    class, user, etc.) but does NOT handle actually polling for announcements.
+    """
+
     def __init__(self, bot: NudgeBot):
         self.bot = bot
 
         self.bot.tree.command()(self.setup_announcements)
+    
     @app_commands.describe(
         course_id="Canvas course ID to pull announcements from",
         channel="Discord channel to send announcements in (defaults to current channel)",
@@ -54,14 +62,14 @@ class CanvasAnnouncements:
             return False
     
         # I don't think this can actually happen, but for the unit tests, included here.
-        if client is None:
+        if self.bot is None:
             return False
     
         # check that the bot has permissions for the channel
-        if client.user is None:
+        if self.bot.user is None:
             return False
         
-        member = channel.guild.get_member(client.user.id)
+        member = channel.guild.get_member(self.bot.user.id)
         if member is None:
             await interaction.response.send_message("Discord bot is not in channel! Cannot set up announcements!", ephemeral=True)
             return False
@@ -74,47 +82,73 @@ class CanvasAnnouncements:
         if interaction.user is None:
             return False # for the unit test, not something we actually need to check
         
-        user = await client.db.get_user(interaction.user.id)
+        user = self.bot.backend.get_user(interaction.user.id)
     
         if user is None:
             await interaction.response.send_message("You don't have your canvas credentials linked! Please use /link and try again!", ephemeral=True)
             return False
     
         # check that the user is actually in the course
-        courses = await client.db.get_courses_by_user(user[0])
+        courses = self.bot.backend.get_courses_by_user(user.discord_id)
+        #TODO: there might be a better way to PonyORM this but it just needs to work for now
         for course in courses:
-            if course[2] == course_id:
-                # they are in this course, check if they are a professor
-                if course[3] == "professor":
-                    break # they pass the check
-                else:
-                    await interaction.response.send_message(f"You must be a professor to set up announcement tracking! You are not a professor for course: {course_id}", ephemeral=True)
-                    return False
+            # they are in this course, check if they are a professor
+            # if course[3] == "professor":
+            #     break # they pass the check
+            # else:
+            #     await interaction.response.send_message(f"You must be a professor to set up announcement tracking! You are not a professor for course: {course_id}", ephemeral=True)
+            #     return False
+            break #TODO: still need to figure out the replacement for the `enrollments` table
         else:
+            #TODO: "course_id" might be too vauge a number to send, replace with like "course_name" or something that we grab from canvasapi
             await interaction.response.send_message(f"You must be enrolled in the course to set up announcements! Not enrolled in course: {course_id}", ephemeral=True)
             return False
     
         # make an entry in the table for poll_for_announcement() to grab
-        await client.db.setup_announcement(int(user[0]), course_id, interaction.guild.id, channel.id, ping)
+        self.bot.backend.update_announcement(user.discord_id, course_id, channel.id, None, ping)
     
         await interaction.response.send_message(f"Announcements successfully set up for course: {course_id} in channel: {channel.name}!", ephemeral=True)
         return True
     
     #TODO autocomplete for setup_announcements
 
-class PollToCanvasGrade:
-    MAX_MINUTES = 120
-    CANVAS_URL = "https://canvas.ou.edu"
 
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+'''
+Discord functionality
+'''
+class PollView(discord.ui.View):
+    def __init__(self, poll: Poll) -> None:
+        # the poll closes on its own timer, so the view never times out
+        super().__init__(timeout=None)
+        self.poll = poll
+
+    @discord.ui.button(label="Participate", style=discord.ButtonStyle.primary)
+    async def participate(
+        self, interaction: discord.Interaction, button: discord.ui.Button[Any]
+    ) -> None:
+        result = self.poll.add_response(interaction.user.id)
+
+        if result == "recorded":
+            message = "You're in! Points get posted to Canvas when the poll closes."
+        elif result == "duplicate":
+            message = "You already participated."
+        else:
+            message = "Sorry, this poll is closed."
+
+        await interaction.response.send_message(message, ephemeral=True)
+
+
+MAX_MINUTES = 120
+class PollToCanvasGrade:
     def __init__(self, bot):
         self.bot = bot
 
     '''
     Poll functionality 
     '''
-
-    def now_utc(self) -> datetime:
-        return datetime.now(timezone.utc)
     
     @classmethod
     def create(
@@ -126,32 +160,33 @@ class PollToCanvasGrade:
             assignment_id: str,
             now: datetime | None = None,
         ) -> "Poll":
-            """
-            Start a poll that closes after the given number of minutes.
-    
-            :raises ValueError: if any of the inputs are invalid.
-            """
-            if not question.strip():
-                raise ValueError("Question can't be empty")
-            if not course_id.strip() or not assignment_id.strip():
-                raise ValueError("Course ID and assignment ID are required")
-            if isinstance(minutes, bool) or not isinstance(minutes, (int, float)):
-                raise ValueError("Minutes must be a number")
-            if not 0 < minutes <= MAX_MINUTES:
-                raise ValueError(f"Minutes must be between 1 and {MAX_MINUTES}")
-            if isinstance(points, bool) or not isinstance(points, (int, float)):
-                raise ValueError("Points must be a number")
-            if points <= 0:
-                raise ValueError("Points must be greater than 0")
-    
-            start = now or now_utc()
-            return cls(
-                question=question.strip(),
-                points=points,
-                course_id=course_id.strip(),
-                assignment_id=assignment_id.strip(),
-                closes_at=start + timedelta(minutes=minutes),
-            )
+        """
+        Start a poll that closes after the given number of minutes.
+
+        :raises ValueError: if any of the inputs are invalid.
+        """
+        if not question.strip():
+            raise ValueError("Question can't be empty")
+        if not course_id.strip() or not assignment_id.strip():
+            raise ValueError("Course ID and assignment ID are required")
+        if isinstance(minutes, bool) or not isinstance(minutes, (int, float)):
+            raise ValueError("Minutes must be a number")
+        if not 0 < minutes <= MAX_MINUTES:
+            raise ValueError(f"Minutes must be between 1 and {MAX_MINUTES}")
+        if isinstance(points, bool) or not isinstance(points, (int, float)):
+            raise ValueError("Points must be a number")
+        if points <= 0:
+            raise ValueError("Points must be greater than 0")
+
+        start = now or now_utc()
+        return cls(
+            bot,
+            question=question.strip(),
+            points=points,
+            course_id=course_id.strip(),
+            assignment_id=assignment_id.strip(),
+            closes_at=start + timedelta(minutes=minutes),
+        )
     
     # "now" can be passed in so the tests don't have to actually wait
     def is_closed(self, now: datetime | None = None) -> bool:
@@ -196,7 +231,7 @@ class PollToCanvasGrade:
         :raises httpx.HTTPError: if the request fails.
         """
         url = (
-            f"{CANVAS_URL}/api/v1/courses/{course_id}"
+            f"{os.environ['CANVAS_URL']}/api/v1/courses/{course_id}"
             f"/assignments/{assignment_id}/submissions/{student_id}"
         )
         headers = {"Authorization": f"Bearer {api_key}"}
@@ -213,7 +248,7 @@ class PollToCanvasGrade:
 
         :raises httpx.HTTPError: if the request fails.
         """
-        url = f"{CANVAS_URL}/api/v1/users/self"
+        url = f"{os.environ['CANVAS_URL']}/api/v1/users/self"
         headers = {"Authorization": f"Bearer {api_key}"}
 
         async with httpx.AsyncClient() as http_client:
@@ -350,34 +385,9 @@ class PollToCanvasGrade:
                 print(f"Couldn't look up Canvas user for {discord_id}: {e}")
 
         return links
+    
 
-
-    '''
-    Discord functionality
-    '''
-    class PollView(discord.ui.View):
-        def __init__(self, poll: Poll) -> None:
-            # the poll closes on its own timer, so the view never times out
-            super().__init__(timeout=None)
-            self.poll = poll
-
-        @discord.ui.button(label="Participate", style=discord.ButtonStyle.primary)
-        async def participate(
-            self, interaction: discord.Interaction, button: discord.ui.Button[Any]
-        ) -> None:
-            result = self.poll.add_response(interaction.user.id)
-
-            if result == "recorded":
-                message = "You're in! Points get posted to Canvas when the poll closes."
-            elif result == "duplicate":
-                message = "You already participated."
-            else:
-                message = "Sorry, this poll is closed."
-
-            await interaction.response.send_message(message, ephemeral=True)
-
-
-    def setup_poll(client: Any) -> None:
+    def setup_poll(self) -> None:
         """Add the /poll command to the bot."""
 
         @client.tree.command(
@@ -399,7 +409,7 @@ class PollToCanvasGrade:
             course_id: str,
             assignment_id: str,
         ) -> None:
-            api_key = await client.db.get_api_key(interaction.user.id)
+            api_key = self.bot.backend.get_user(interaction.user.id).access_token
             if not api_key:
                 await interaction.response.send_message(
                     "You haven't linked your Canvas account yet. Use /link to get started.",
@@ -433,11 +443,11 @@ class PollToCanvasGrade:
             while not new_poll.is_closed():
                 await asyncio.sleep(max(0.5, new_poll.seconds_left()))
 
-            await close_poll(client, channel, poll_message.id, view, new_poll, api_key)
+            await self.close_poll(channel, poll_message.id, view, new_poll, api_key)
 
 
     async def close_poll(
-        client: Any, channel: Any, message_id: int, view: PollView, poll: Poll, api_key: str
+        self, channel: Any, message_id: int, view: PollView, poll: Poll, api_key: str
     ) -> None:
         """Disable the button, post the grades to Canvas, and send a summary."""
         for item in view.children:
@@ -454,9 +464,9 @@ class PollToCanvasGrade:
         links = await get_links(poll.responders, client.db.get_api_key, get_canvas_user_id)
 
         async def post(student_id: Any, assignment_id: str, points: float) -> None:
-            await post_grade(api_key, poll.course_id, assignment_id, student_id, points)
+            await self.post_grade(api_key, poll.course_id, assignment_id, student_id, points)
 
-        result = await award_poll_points_async(poll.to_dict(), poll.assignment_id, links, post)
+        result = await self.award_poll_points_async(poll.to_dict(), poll.assignment_id, links, post)
 
         lines = [
             f"**Poll closed:** {poll.question}",
