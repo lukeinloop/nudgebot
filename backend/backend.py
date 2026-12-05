@@ -11,8 +11,9 @@ TODO: what does this file do ... ?
 """
 
 from datetime import timedelta
+from typing import List
 
-from pony.orm import Database, db_session
+from pony.orm import Database, db_session, select
 from backend.models import *
 
 
@@ -71,6 +72,7 @@ class BackendConnection:
             user.canvas_id = canvas_id
 
         #TODO: do we want to grab the user's canvas ID from the api? is that something that should even be passed in this function???
+        #TODO: also do we want to store and keep track of and get when the access token expires? maybe?
 
         self.db.commit()
 
@@ -161,6 +163,36 @@ class BackendConnection:
         course = CanvasCourse.get(course_id=course_id)
 
         return course
+
+    @db_session
+    def get_courses_by_user(self, discord_id: int) -> List[CanvasCourse]:
+        """Gets a list of Canvas courses associated with a given user. Will automatically pull new information
+        from canvas, if the user's access token isn't expired.
+
+        :param discord_id: Discord snowflake ID of the user.
+        :type discord_id: int
+        :return: A list of associated CanvasCourse models.
+        :rtype: List[CanvasCourse]
+        """
+        
+        # get the user
+        user = User.get(discord_id=discord_id)
+
+        if user is None:
+            #TODO: throw an error?
+            return []
+        
+        #TODO: input validation?
+        #TODO: grab latest info from canvasapi and add it into the db
+
+        # now that the db has been updated,
+        courses = user.courses()
+
+        #TODO: do we only want to list the ones for the current term?
+        # we could make a call to canvas to get the current term, and then
+        # maybe add like a current_term=True parameter here? so we default to only those in the current term?
+
+        return courses
 
     #TODO: where and when do we make the Roles?
 

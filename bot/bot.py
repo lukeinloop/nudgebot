@@ -13,7 +13,6 @@ from datetime import datetime, timezone
 
 import discord
 from discord import app_commands
-import httpx
 
 from backend.backend import BackendConnection
 
@@ -134,57 +133,20 @@ async def courses(interaction: discord.Interaction):
     """
     await interaction.response.defer(ephemeral=True)
 
-    api_key = await client.db.get_api_key(interaction.user.id)
+    #TODO this entire function (the courses command) might need an @db_session decorator too?
+    courses = client.backend.get_courses_by_user(interaction.user.id)
 
-    if not api_key:
-        await interaction.followup.send(
-            "You haven't linked your Canvas account yet. Use /link to get started.",
-            ephemeral=True,
-        )
+    if len(courses) == 0:
+        await interaction.followup.send("No active courses found.", ephemeral=True)
         return
 
-    url = "https://canvas.ou.edu/api/v1/courses"
-    headers = {"Authorization": f"Bearer {api_key}"}
-    params: dict[str, str | int] = {
-    "per_page": 20,
-    "enrollment_state": "active"
-}
+    message_lines = []
+    for course in courses:
+        message_lines.append(f"• **{course.name}** (ID: `{course.code}`)")
 
-    try:
-        # async client since discord.py is asynchronous
-        async with httpx.AsyncClient() as http_client:
-            response = await http_client.get(url, headers=headers, params=params)
-            response.raise_for_status()
-            courses_data = response.json()
+    # Send the finalized list
+    await interaction.followup.send("\n".join(message_lines), ephemeral=True)
 
-        if not courses_data:
-            await interaction.followup.send("No active courses found.", ephemeral=True)
-            return
-
-        message_lines = []
-        for course in courses_data:
-            course_name = course.get("name") or course.get(
-                "course_code", "Unnamed Course"
-            )
-            message_lines.append(f"• **{course_name}** (ID: `{course.get('id')}`)")
-
-        # Send the finalized list
-        await interaction.followup.send("\n".join(message_lines), ephemeral=True)
-
-    except httpx.HTTPStatusError as e:
-        await interaction.followup.send(
-            f"Failed to retrieve courses. Canvas API returned error status: {e.response.status_code}",
-            ephemeral=True,
-        )
-    except Exception:
-        await interaction.followup.send("An unexpected error occurred.", ephemeral=True)
-
-        print(f"Assignments error: {e}")
-
-        await interaction.followup.send(
-            "An unexpected error occurred while retrieving assignments.",
-            ephemeral=True,
-        )
 
 
 # !!! THIS IS ONLY FOR INTERACTING IN DMS !!!
@@ -209,14 +171,8 @@ async def on_message(message: discord.Message):
 
     if type(message.channel) == discord.DMChannel:
         # this is someone trying to give us their API token, so store it
+        client.backend.update_user(message.author.id, message.content.strip())
 
-        if not await client.db.user_exists(message.author.id):
-            await client.db.create_user(message.author.id, message.author.display_name)
-
-        # replace / update API key
-        await client.db.add_api_key(
-            message.author.id, "https://canvas.ou.edu/", message.content.strip()
-        )
 
     # otherwise, do nothing
     return
