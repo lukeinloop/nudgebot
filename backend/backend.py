@@ -82,6 +82,35 @@ class BackendConnection:
         return user
 
     @db_session
+    def get_user(self, discord_id: int|None = None, canvas_id: int|None = None) -> User | None:
+        """Find a user in the database by EITHER their discord or canvas ID. Must pass value in by keyword argument.
+        One of the values must NOT be None, otherwise this returns None. If both are not None, searches by discord ID first.
+
+        :param discord_id: Discord snowflake ID of the user, defaults to None
+        :type discord_id: int | None, optional
+        :param canvas_id: Canvas ID of the user, defaults to None
+        :type canvas_id: int | None, optional
+        :return: The user's model, or None if the search could not find anything.
+        :rtype: User | None
+        """
+
+        #TODO: input validation?
+
+        #TODO: do we need to make a call to canvasapi to get their Canvas user ID via their access token?
+        # or do we need to do that when we make them in update_user(), and just assume it shouldn't change?
+        
+        user = None
+        if discord_id is not None:
+            user = User.get(discord_id=discord_id)
+        elif canvas_id is not None:
+            user = User.get(canvas_id=canvas_id)
+        else:
+            #TODO: throw an error here or something?
+            pass
+
+        return user
+
+    @db_session
     #TODO: the primary key shouldn't be passable, right???
     def update_canvas_course(self, course_id: int, name: str, code: str, term: int) -> CanvasCourse:
         """Create a new canvas course in the database, or update an existing one if it exists.
@@ -119,6 +148,25 @@ class BackendConnection:
 
         return course
 
+    @db_session
+    def get_canvas_course(self, course_id: int) -> CanvasCourse | None:
+        """Gets the CanvasCourse model associated with a given Canvas course ID.
+
+        :param course_id: The identifier of the course, from Canvas
+        :type course_id: int
+        :return: The CanvasCourse model, or None if it isn't found.
+        :rtype: CanvasCourse | None
+        """
+
+        #TODO: input validation? on just an int? don't know if we need to do that
+
+        #TODO: grab latest information from canvasapi, and update the course with it
+
+        course = None
+        course = CanvasCourse.get(course_id=course_id)
+
+        return course
+
     #TODO: where and when do we make the Roles?
 
     @db_session
@@ -146,6 +194,25 @@ class BackendConnection:
             pass
 
         self.db.commit()
+
+        return guild
+
+    @db_session
+    def get_guild(self, guild_id: int) -> DiscordGuild | None:
+        """Get a DiscordGuild model associated with the given guild ID from the database.
+        (A discord guild is commonly referred to as a "server")
+
+        :param guild_id: The Discord snowflake ID of the guild (server).
+        :type guild_id: int
+        :return: The DiscordGuild model with the given ID, or None if one could not be found.
+        :rtype: DiscordGuild | None
+        """
+
+        #TODO: input validation?
+        #TODO: like, check for information from the discord API?
+
+        guild = None
+        guild = DiscordGuild.get(guild_id=guild_id)
 
         return guild
 
@@ -178,6 +245,23 @@ class BackendConnection:
             pass
 
         self.db.commit()
+
+        return channel
+
+    @db_session
+    def get_channel(self, channel_id: int) -> DiscordChannel | None:
+        """Get the DiscordChannel instance for the given channel ID. Discord channels have unique
+        snowflake identifiers, so there *should* be no risk of collision.
+
+        :param channel_id: The Discord snowflake ID of the channel.
+        :type channel_id: int
+        :return: The DiscordChannel model associated with the channel, or None if there isn't one.
+        :rtype: DiscordChannel | None
+        """
+
+        #TODO: get like, updated information from the Discord API? from the guild associated with the channel? or just the channel?
+        channel = None
+        channel = DiscordChannel.get(channel_id=channel_id)
 
         return channel
 
@@ -220,6 +304,13 @@ class BackendConnection:
         self.db.commit()
 
         return assignment
+
+    @db_session
+    def get_assignment(self, assignment_id: int, course_id: int) -> Assignment | None:
+        #TODO docstring
+
+        #TODO we definitely want to call canvasapi and get updated assignment information here, I think.
+        pass #TODO FIXME
 
     @db_session
     def update_reminder(self, discord_id: int, assignment_id: int, remind_at: datetime | None = None, sent_at: datetime | None = None) -> Reminder:
@@ -271,6 +362,31 @@ class BackendConnection:
         return reminder
 
     @db_session
+    #TODO FIXME VERY IMPORTANT need to make sure that assignment IDs are unique across courses,
+    # as all of the code thus far has been written with that assumption. IF NOT, NEED TO ADD EXPLICIT PRIMARY KEYS,
+    # and also figure out a good way to discriminate between reminders without having to pass the 
+    # course id, assignment id, and discord ID every time.
+    def get_reminder(self, discord_id: int, assignment_id: int) -> Reminder | None:
+        """Get the Reminder model instance associated with the discord and assignment ID.
+        You must pass both because reminder's don't have their own explicit primary keys, and so are
+        uniquely identified by the discord ID of the user and canvas ID of the assignment the reminder is for,
+        as you cannot set multiple reminders for the same assignment, as a user.
+
+        :param discord_id: Discord snowflake ID of the user the reminder is for.
+        :type discord_id: int
+        :param assignment_id: Canvas identifier of the assignment.
+        :type assignment_id: int
+        :return: The Reminder model instance for the assignment and user provided.
+        :rtype: Reminder | None
+        """
+
+        # there shouldn't be any canvasapi calls we need to make here, I don't think...?
+        reminder = None
+        reminder = Reminder.get(discord_id=discord_id, assignment_id=assignment_id)
+
+        return reminder
+
+    @db_session
     def update_announcement(self, discord_id: int, course_id: int, channel_id: int, last_checked: datetime | None, ping: bool = False) -> Announcement:
         """Setup a new discord channel to send announcements in, or update one if it exists
 
@@ -309,3 +425,8 @@ class BackendConnection:
 
         return announcement
 
+    @db_session
+    def get_announcement(self):
+        #TODO: docstring
+        
+        pass #TODO FIXME
