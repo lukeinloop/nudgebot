@@ -10,6 +10,7 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         self.bot = client
+        self.assignment_reminders = AssignmentReminders(self.bot)
         
         # Mock Discord interaction
         self.interaction = MagicMock()
@@ -19,9 +20,13 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
 
         # Mock Canvas database
         self.mock_db = MagicMock()
-        self.mock_db.get_api_key = AsyncMock(
-            return_value="fake_canvas_token"
+        mock_user = MagicMock()
+        mock_user.access_token = "fake_canvas_token"
+
+        self.mock_db.get_user = MagicMock(
+            return_value=mock_user
         )
+
 
         # Fake assignment due tomorrow
         self.due_date = (
@@ -85,17 +90,17 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
 
         # Run the actual assignments command
         with patch.object(
-            client, "db", self.mock_db, create=True
+            self.bot, "backend", self.mock_db, create=True
         ), patch(
-            "bot.bot.httpx.AsyncClient",
+            "bot.student_tools.httpx.AsyncClient",
             return_value=mock_http_context
         ):
-            await AssignmentReminders.assignments(
-                self,
+            await self.assignment_reminders.assignments(
                 self.interaction,
                 days=days,
                 course=course
             )
+
 
         return mock_http
 
@@ -152,15 +157,14 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
 
     # Test 4: User without linked Canvas
     async def test_unlinked_user(self):
-        self.mock_db.get_api_key = AsyncMock(
+        self.mock_db.get_user = MagicMock(
             return_value=None
         )
 
         with patch.object(
-            client, "db", self.mock_db, create=True
+            self.bot, "backend", self.mock_db, create=True
         ):
-            await AssignmentReminders.assignments(
-                self,
+            await self.assignment_reminders.assignments(
                 self.interaction,
                 days=7,
                 course=None

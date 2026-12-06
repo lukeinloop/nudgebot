@@ -20,11 +20,13 @@ class AssignmentReminders:
     def __init__(self, bot: NudgeBot):
         self.bot = bot
 
+    def register_commands(self):
         command = self.bot.tree.command()(self.assignments)
 
         command.autocomplete("course")(
             self.assignments_course_autocomplete
         )
+
 
     # Assignments command to get upcoming Canvas assignments
     @app_commands.describe(days="Number of days ahead to show assignments",
