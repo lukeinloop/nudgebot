@@ -63,7 +63,7 @@ class TestAssignmentPriority(unittest.TestCase):
         ]
 
         # Call the function with the above assignments
-        result = AssignmentPriorityList.createPriorityList(assignments, days=7, now=NOW, course_names=self.course_names)
+        result = AssignmentPriorityList.createPriorityList(self, assignments, days=7, now=NOW, course_names=self.course_names)
 
         # We grab the ordered list of just the names
         actual_order = [assignment["name"] for assignment in result]
@@ -82,7 +82,7 @@ class TestAssignmentPriority(unittest.TestCase):
 
     # Test 2: No input
     def test_empty_assignment_list(self):
-        result = AssignmentPriorityList.createPriorityList([], now=NOW, course_names=self.course_names)
+        result = AssignmentPriorityList.createPriorityList(self, [], now=NOW, course_names=self.course_names)
 
         self.assertEqual(result, [])
 
@@ -95,7 +95,7 @@ class TestAssignmentPriority(unittest.TestCase):
             points_possible=150
         )
 
-        result = AssignmentPriorityList.createPriorityList([assignment], days=7, now=NOW, course_names=self.course_names)
+        result = AssignmentPriorityList.createPriorityList(self, [assignment], days=7, now=NOW, course_names=self.course_names)
 
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["name"], "Project 3")
@@ -112,6 +112,7 @@ class TestAssignmentPriority(unittest.TestCase):
         )
 
         result = AssignmentPriorityList.createPriorityList(
+            self,
             [assignment],
             days=7,
             now=NOW,
@@ -139,7 +140,7 @@ class TestAssignmentPriority(unittest.TestCase):
             ),
         ]
 
-        result = AssignmentPriorityList.createPriorityList(assignments, now=NOW, course_names=self.course_names)
+        result = AssignmentPriorityList.createPriorityList(self, assignments, now=NOW, course_names=self.course_names)
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["name"], "Quiz 3")
 

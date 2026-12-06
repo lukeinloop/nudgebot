@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 import discord
 from discord import app_commands
 
+import httpx
+
 from backend.backend import BackendConnection
 
 from bot.student_tools import (

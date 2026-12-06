@@ -9,6 +9,8 @@ from bot.bot import client
 class TestAssignments(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
+        self.bot = client
+        
         # Mock Discord interaction
         self.interaction = MagicMock()
         self.interaction.user.id = 123456789
@@ -89,6 +91,7 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
             return_value=mock_http_context
         ):
             await AssignmentReminders.assignments(
+                self,
                 self.interaction,
                 days=days,
                 course=course
@@ -157,6 +160,7 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
             client, "db", self.mock_db, create=True
         ):
             await AssignmentReminders.assignments(
+                self,
                 self.interaction,
                 days=7,
                 course=None
