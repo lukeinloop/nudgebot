@@ -24,8 +24,6 @@ DB_PATH = "./test_database.sqlite"
 DEBUG = False
 
 # make db instance in memory (no self. because models defines a global db instance)
-db.bind(provider='sqlite', filename=':memory:')
-db.generate_mapping(create_tables=True)
 
 
 class TestSetupAnnouncements(unittest.TestCase):
