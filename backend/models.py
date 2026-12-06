@@ -25,7 +25,9 @@ class User(db.Entity):
     canvas_id = Optional(int, unique=True)
     # canvas access token (generated from canvas settings page)
     access_token = Required(str, unique=True, max_len=72)
-
+    # role (TODO: find some way to make this an enum or something), one of 'professor' 'student' or 'ta'
+    role = Optional(str, max_len=20)
+    
     # entity relationships (PonyORM requires all relationships to be bi-directionally defined)
     channels = Set("DiscordChannel")
 
@@ -78,22 +80,6 @@ class CanvasCourse(db.Entity):
         :type term: int
         """
         super().__init__(course_id=course_id, name=name, code=code, term=term, **kwargs)
-
-
-class Role(db.Entity):
-    role_id = PrimaryKey(int, auto=True)
-
-    role = Required(str, max_len=20)
-
-    updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
-
-    def __init__(self, role: str, **kwargs):
-        """Internal model for roles used in the enrollments table.
-
-        :param role: Role to create (ex 'student')
-        :type role: str
-        """
-        super().__init__(role=role, **kwargs)
 
 
 class DiscordGuild(db.Entity):
