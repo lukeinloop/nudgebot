@@ -5,6 +5,7 @@ import discord
 from discord import Poll, app_commands
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Mapping, Optional, TYPE_CHECKING
+from pony.orm import db_session
 
 import httpx
 
@@ -22,7 +23,7 @@ class CanvasAnnouncements:
         self.bot = bot
 
         self.bot.tree.command()(self.setup_announcements)
-    
+
     @app_commands.describe(
         course_id="Canvas course ID to pull announcements from",
         channel="Discord channel to send announcements in (defaults to current channel)",
@@ -50,64 +51,65 @@ class CanvasAnnouncements:
         :type ping: bool
         :rtype: bool        
         """
-    
-        if interaction.guild is None:
-            await interaction.response.send_message("Not in server! Cannot set up announcements!", ephemeral=True)
-            return False
-    
-        # check that the channel exists
-        if channel.id not in [c.id for c in interaction.guild.channels]:
-            await interaction.response.send_message("Channel does not exist! Cannont set up announcements!", ephemeral=True)
-            return False
-    
-        # I don't think this can actually happen, but for the unit tests, included here.
-        if self.bot is None:
-            return False
-    
-        # check that the bot has permissions for the channel
-        if self.bot.user is None:
-            return False
+
+        with db_session:
+            if interaction.guild is None:
+                await interaction.response.send_message("Not in server! Cannot set up announcements!", ephemeral=True)
+                return False
         
-        member = channel.guild.get_member(self.bot.user.id)
-        if member is None:
-            await interaction.response.send_message("Discord bot is not in channel! Cannot set up announcements!", ephemeral=True)
-            return False
-    
-        if not channel.permissions_for(member).send_messages: # if we can't send messages in the channel
-            await interaction.response.send_message("Discord bot does not have permissions for that channel!", ephemeral=True)
-            return False
-    
-        # find user by their discord ID
-        if interaction.user is None:
-            return False # for the unit test, not something we actually need to check
+            # check that the channel exists
+            if channel.id not in [c.id for c in interaction.guild.channels]:
+                await interaction.response.send_message("Channel does not exist! Cannont set up announcements!", ephemeral=True)
+                return False
         
-        user = self.bot.backend.get_user(interaction.user.id)
-    
-        if user is None:
-            await interaction.response.send_message("You don't have your canvas credentials linked! Please use /link and try again!", ephemeral=True)
-            return False
-    
-        # check that the user is actually in the course
-        courses = self.bot.backend.get_courses_by_user(user.discord_id)
-        #TODO: there might be a better way to PonyORM this but it just needs to work for now
-        for course in courses:
-            # they are in this course, check if they are a professor
-            # if course[3] == "professor":
-            #     break # they pass the check
-            # else:
-            #     await interaction.response.send_message(f"You must be a professor to set up announcement tracking! You are not a professor for course: {course_id}", ephemeral=True)
-            #     return False
-            break #TODO: still need to figure out the replacement for the `enrollments` table
-        else:
-            #TODO: "course_id" might be too vauge a number to send, replace with like "course_name" or something that we grab from canvasapi
-            await interaction.response.send_message(f"You must be enrolled in the course to set up announcements! Not enrolled in course: {course_id}", ephemeral=True)
-            return False
-    
-        # make an entry in the table for poll_for_announcement() to grab
-        self.bot.backend.update_announcement(user.discord_id, course_id, channel.id, None, ping)
-    
-        await interaction.response.send_message(f"Announcements successfully set up for course: {course_id} in channel: {channel.name}!", ephemeral=True)
-        return True
+            # I don't think this can actually happen, but for the unit tests, included here.
+            if self.bot is None:
+                return False
+        
+            # check that the bot has permissions for the channel
+            if self.bot.user is None:
+                return False
+            
+            member = channel.guild.get_member(self.bot.user.id)
+            if member is None:
+                await interaction.response.send_message("Discord bot is not in channel! Cannot set up announcements!", ephemeral=True)
+                return False
+        
+            if not channel.permissions_for(member).send_messages: # if we can't send messages in the channel
+                await interaction.response.send_message("Discord bot does not have permissions for that channel!", ephemeral=True)
+                return False
+        
+            # find user by their discord ID
+            if interaction.user is None:
+                return False # for the unit test, not something we actually need to check
+
+            user = self.bot.backend.get_user(interaction.user.id)
+        
+            if user is None:
+                await interaction.response.send_message("You don't have your canvas credentials linked! Please use /link and try again!", ephemeral=True)
+                return False
+        
+            # check that the user is actually in the course
+            courses = self.bot.backend.get_courses_by_user(user.discord_id)
+            #TODO: there might be a better way to PonyORM this but it just needs to work for now
+            for course in courses:
+                # they are in this course, check if they are a professor
+                if user.role == "professor":
+                    break # they pass the check
+                else:
+                    await interaction.response.send_message(f"You must be a professor to set up announcement tracking! You are not a professor for course: {course_id}", ephemeral=True)
+                    return False
+            else:
+                #TODO: "course_id" might be too vauge a number to send, replace with like "course_name" or something that we grab from canvasapi
+                await interaction.response.send_message(f"You must be enrolled in the course to set up announcements! Not enrolled in course: {course_id}", ephemeral=True)
+                return False
+
+
+            # make an entry in the table for poll_for_announcement() to grab
+            self.bot.backend.update_announcement(user.discord_id, course_id, channel.id, None, ping)
+        
+            await interaction.response.send_message(f"Announcements successfully set up for course: {course_id} in channel: {channel.name}!", ephemeral=True)
+            return True
     
     #TODO autocomplete for setup_announcements
 
