@@ -91,19 +91,22 @@ class CanvasAnnouncements:
         
             # check that the user is actually in the course
             courses = self.bot.backend.get_courses_by_user(user.discord_id)
-            #TODO: there might be a better way to PonyORM this but it just needs to work for now
-            for course in courses:
-                # they are in this course, check if they are a professor
-                if user.role == "professor":
-                    break # they pass the check
-                else:
-                    await interaction.response.send_message(f"You must be a professor to set up announcement tracking! You are not a professor for course: {course_id}", ephemeral=True)
-                    return False
-            else:
+
+            # check that they are in the course
+            course = self.bot.backend.get_canvas_course(course_id=course_id)
+            
+            if course is None:
+                await interaction.response.send_message(f"Course with course ID: {course_id} does not exist!")
+                return False
+            elif course not in courses:
                 #TODO: "course_id" might be too vauge a number to send, replace with like "course_name" or something that we grab from canvasapi
                 await interaction.response.send_message(f"You must be enrolled in the course to set up announcements! Not enrolled in course: {course_id}", ephemeral=True)
                 return False
 
+            # they are in this course, check if they are a professor
+            if user.role != "professor":
+                await interaction.response.send_message(f"You must be a professor to set up announcement tracking! You are not a professor for course: {course_id}", ephemeral=True)
+                return False
 
             # make an entry in the table for poll_for_announcement() to grab
             self.bot.backend.update_announcement(user.discord_id, course_id, channel.id, None, ping)
