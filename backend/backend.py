@@ -41,7 +41,7 @@ class BackendConnection:
         self.db = db
 
     @db_session
-    def update_user(self, discord_id: int, access_token: str, canvas_id: int|None = None) -> User:
+    def update_user(self, discord_id: int, access_token: str, canvas_id: int|None = None, role: str="") -> User:
         """Creates a new User model instance in the database, or updates an existing one if one does not already exist.
 
         :param discord_id: Discord snowflake of the user.
@@ -63,13 +63,13 @@ class BackendConnection:
 
         if user is None:
             # create a new one
-            user = User(discord_id, access_token, canvas_id=canvas_id)
+            user = User(discord_id, access_token, canvas_id=canvas_id, role=role)
         
         else:
             # otherwise, update the user
-            user.discord_id = discord_id
             user.access_token = access_token
             user.canvas_id = canvas_id
+            user.role = role
 
         #TODO: do we want to grab the user's canvas ID from the api? is that something that should even be passed in this function???
         #TODO: also do we want to store and keep track of and get when the access token expires? maybe?
@@ -146,6 +146,40 @@ class BackendConnection:
         return course
 
     @db_session
+    def update_enrollment(self, discord_id: int, course_id: int) -> bool:
+        """Enroll a user in a course. This is not an explicit separate enrollments table, but rather
+        implicitely uses the one that PonyORM automatically generates. There is currently no way to remove the connection.
+
+        :param discord_id: Discord snowflake ID of the user
+        :type discord_id: int
+        :param course_id: Canvas course ID
+        :type course_id: int
+        :return: A boolean indicating whether the operation was successful or not.
+        :rtype: bool
+        """
+
+        #TODO: input validation
+        #TODO: we actually need to call this somewhere, and actually make canvasapi calls and stuff
+        #TODO: add a way to un-enroll a user from a course, like, what if they drop it or something? it doens't need to show up in, ex. PriorityList.
+
+        # find the user
+        user = self.get_user(discord_id=discord_id)
+        if user is None:
+            #TODO: error message...?
+            return False
+
+        # find the course
+        course = self.get_canvas_course(course_id=course_id)
+        if course is None:
+            #TODO: error message...?
+            return False
+
+        user.courses.add(course)
+
+        return True
+
+
+    @db_session
     def get_canvas_course(self, course_id: int) -> CanvasCourse | None:
         """Gets the CanvasCourse model associated with a given Canvas course ID.
 
@@ -186,15 +220,13 @@ class BackendConnection:
         #TODO: grab latest info from canvasapi and add it into the db
 
         # now that the db has been updated,
-        courses = user.courses()
+        courses = user.courses
 
         #TODO: do we only want to list the ones for the current term?
         # we could make a call to canvas to get the current term, and then
         # maybe add like a current_term=True parameter here? so we default to only those in the current term?
 
         return courses
-
-    #TODO: where and when do we make the Roles?
 
     @db_session
     def create_guild(self, guild_id: int) -> DiscordGuild:
