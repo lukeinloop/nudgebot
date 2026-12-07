@@ -11,8 +11,10 @@ TODO: what does this file do ... ?
 """
 
 from datetime import timedelta
+from os import environ
 from typing import List
 
+from canvasapi import Canvas
 from pony.orm import Database, db_session, select
 from backend.models import *
 
@@ -108,7 +110,6 @@ class BackendConnection:
         return user
 
     @db_session
-    #TODO: the primary key shouldn't be passable, right???
     def update_canvas_course(self, course_id: int, name: str, code: str, term: int) -> CanvasCourse:
         """Create a new canvas course in the database, or update an existing one if it exists.
 
@@ -126,7 +127,6 @@ class BackendConnection:
 
         #TODO: input validation
         #TODO: exception handling
-        #TODO: grab data from the canvas API???
 
         course: CanvasCourse | None
         course = CanvasCourse.get(course_id=course_id)
@@ -135,8 +135,6 @@ class BackendConnection:
             course = CanvasCourse(course_id=course_id, name=name, code=code, term=term)
 
         else:
-            #TODO: can you even update a primary key???
-            course.course_id = course_id
             course.name = name
             course.code = code
             course.term = term
@@ -189,9 +187,12 @@ class BackendConnection:
         :rtype: CanvasCourse | None
         """
 
-        #TODO: input validation? on just an int? don't know if we need to do that
+        if not isinstance(course_id, int):
+            #TODO: throw an error?
+            return None
 
         #TODO: grab latest information from canvasapi, and update the course with it
+        # api = Canvas(URL, ) #TODO we cannot do this without an API key, so maybe we need to pass that in...?
 
         course = None
         course = CanvasCourse.get(course_id=course_id)
@@ -210,14 +211,29 @@ class BackendConnection:
         """
         
         # get the user
+        user: User | None
         user = User.get(discord_id=discord_id)
 
         if user is None:
             #TODO: throw an error?
             return []
+
+        elif user.canvas_id is None:
+            #TODO: throw an error?
+            return []
         
         #TODO: input validation?
-        #TODO: grab latest info from canvasapi and add it into the db
+        
+        # grab updated data from canvas
+        api = Canvas(environ["CANVAS_URL"], user.access_token)
+        canvas_user = api.get_user(user.canvas_id)
+
+        # update existing courses, and make new ones if they aren't already in the database
+        for course in canvas_user.get_courses():
+            self.update_canvas_course(course.id, course.name, course.course_code, course.term)
+
+            # mark the user as enrolled in these courses
+            self.update_enrollment(user.discord_id, course.id)
 
         # now that the db has been updated,
         courses = user.courses
@@ -365,11 +381,40 @@ class BackendConnection:
         return assignment
 
     @db_session
-    def get_assignment(self, assignment_id: int, course_id: int) -> Assignment | None:
-        #TODO docstring
+    def get_assignment(self, discord_id: int, assignment_id: int, course_id: int) -> Assignment | None:
+        """Gets an assignment from Canvas, updates the local db with it, and returns it.
 
-        #TODO we definitely want to call canvasapi and get updated assignment information here, I think.
-        pass #TODO FIXME
+        :param discord_id: Discord snowflake ID of the user with the assignment.
+        :type discord_id: int
+        :param assignment_id: Canvas ID of the assignment
+        :type assignment_id: int
+        :param course_id: Course ID of the Canvas course
+        :type course_id: int
+        :return: An Assignment model instance, or None if no assignment was found.
+        :rtype: Assignment | None
+        """
+
+        user = User.get(discord_id=discord_id)
+
+        if user is None:
+            #TODO: throw an error?
+            return None
+
+        # check Canvas for it
+        api = Canvas(environ["CANVAS_URL"], user.access_token)
+        assignments = api.get_course(course_id).get_assignments()
+
+        # try and find it
+        for asmnt in assignments:
+            if asmnt.id == assignment_id:
+                assignment = self.update_assignment(asmnt.id, course_id, asmnt.title, asmnt.due_at, asmnt.last_modified, asmnt.description)
+
+                return assignment
+
+        # otherwise, see if it is already in the database
+        assignment = Assignment.get(assignment_id=assignment_id, course_id=course_id)
+
+        return assignment
 
     @db_session
     def update_reminder(self, discord_id: int, assignment_id: int, remind_at: datetime | None = None, sent_at: datetime | None = None) -> Reminder:

@@ -64,6 +64,9 @@ class NudgeBot(discord.Client):
         if self.guild_id is None:
             return
 
+        #TODO: temporary, this should really be in like, an on_guild_join() event or something
+        self.backend.create_guild(self.guild_id.id)
+
         # This copies the global commands over to your guild.
         self.tree.copy_global_to(guild=self.guild_id)
         await self.tree.sync(guild=self.guild_id)
