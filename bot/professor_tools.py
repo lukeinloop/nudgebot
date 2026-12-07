@@ -4,7 +4,7 @@ import os
 import discord
 from discord import Poll, app_commands
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Mapping, Optional, TYPE_CHECKING
+from typing import Any, Awaitable, Callable, List, Mapping, Optional, TYPE_CHECKING
 from pony.orm import db_session
 
 import httpx
@@ -22,7 +22,8 @@ class CanvasAnnouncements:
     def __init__(self, bot: NudgeBot):
         self.bot = bot
 
-        self.bot.tree.command()(self.setup_announcements)
+        command = self.bot.tree.command()(self.setup_announcements)
+        command.autocomplete("course_id")(self.course_autocomplete)
 
     @app_commands.describe(
         course_id="Canvas course ID to pull announcements from",
@@ -114,7 +115,29 @@ class CanvasAnnouncements:
             await interaction.response.send_message(f"Announcements successfully set up for course: {course_id} in channel: {channel.name}!", ephemeral=True)
             return True
     
-    #TODO autocomplete for setup_announcements
+    async def course_autocomplete(self, interaction: discord.Interaction, current: str) -> List[app_commands.Choice[int]]:
+        """Autocomplete options for the /setup_announcements command.
+
+        :param interaction: The interaction being passed to the command.
+        :type interaction: discord.Interaction
+        :param current: The current value typed into the input.
+        :type current: str
+        :return: A list of name,value pairs, with Canvas course names and IDs.
+        :rtype: List[app_commands.Choice[str]]
+        """
+
+        choices = []
+
+        # grab the courses the user is in
+        courses = self.bot.backend.get_courses_by_user(interaction.user.id)
+
+        #TODO: do some kind of sorting? filter by what the user has currently typed?
+
+        # list them as options
+        for course in courses:
+            choices.append(app_commands.Choice(name=course.name, value=course.course_id))
+        
+        return choices
 
 
 def now_utc() -> datetime:
