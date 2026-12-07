@@ -253,6 +253,7 @@ class AssignmentReminders:
             return []
     
 class AssignmentPriorityList:
+    # TODO: Address CWE-20 and code smells
     def __init__(self, bot: NudgeBot):
         self.bot = bot
 
@@ -280,6 +281,33 @@ class AssignmentPriorityList:
         :param course: Optional course name used to filter assignments.
         :type course: str | None
         """
+
+        # Validate the number of days
+        if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 60:
+            await interaction.followup.send(
+                "Invalid number of days. Please enter a value between 1 and 60.",
+                ephemeral=True,
+            )
+            return
+
+        # Validate the optional course filter
+        if course is not None:
+            if not isinstance(course, str) or not course.strip():
+                await interaction.followup.send(
+                    "Invalid course name. Please provide a valid course name.",
+                    ephemeral=True,
+                )
+                return
+
+            course = course.strip()
+
+            if len(course) > 100:
+                await interaction.followup.send(
+                    "Course name cannot exceed 100 characters.",
+                    ephemeral=True,
+                )
+                return
+
 
         await interaction.response.defer(ephemeral=True)
 

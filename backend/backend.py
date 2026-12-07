@@ -210,40 +210,78 @@ class BackendConnection:
         :rtype: List[CanvasCourse]
         """
         
-        # get the user
-        user: User | None
+        # Retrieve the user from the database using their discord ID
         user = User.get(discord_id=discord_id)
 
+        # If the user doesn't exist in database there's no courses to retrieve
         if user is None:
-            #TODO: throw an error?
+            print("User not found in database")
             return []
 
-        elif user.canvas_id is None:
-            #TODO: throw an error?
+        # Make sure the user has linked their Canvas and has an access token
+        if not user.access_token:
+            print("User has no Canvas access token")
             return []
-        
-        #TODO: input validation?
-        
-        # grab updated data from canvas
+
+        # initialize Canvas API connection using the access token. CANVAS_URL is retrieved from an environment variable
         api = Canvas(environ["CANVAS_URL"], user.access_token)
-        canvas_user = api.get_user(user.canvas_id)
 
-        # update existing courses, and make new ones if they aren't already in the database
-        for course in canvas_user.get_courses():
-            self.update_canvas_course(course.id, course.name, course.course_code, course.term)
+        # Retrieve the Canvas user associated with the access token. 
+        # Using self tells Canvas to identify the user based off the access token
+        canvas_user = api.get_user("self")
 
-            # mark the user as enrolled in these courses
-            self.update_enrollment(user.discord_id, course.id)
+        # If the user's Canvas ID hasn't been saved into the databse yet, retrieve it from Canvas and update User model.
+        if user.canvas_id is None:
+            user.canvas_id = canvas_user.id
 
-        # now that the db has been updated,
-        courses = user.courses
+        # Only retrieve courses with active enrollments. Converting to a list forces CanvasAPI to retrieve 
+        # the courses from Canvas rather than leave them in a "PaginatedList"
+        canvas_courses = list(
+            canvas_user.get_courses(enrollment_state="active")
+        )
 
-        #TODO: do we only want to list the ones for the current term?
-        # we could make a call to canvas to get the current term, and then
-        # maybe add like a current_term=True parameter here? so we default to only those in the current term?
+        # Iterate through the courses provided
+        for course in canvas_courses:
+            # Retrieve the Canvas course ID
+            # getattr() returns None if the attribute doesn't exist
+            # prevents an AttributeError if Canvas doesn't provide the id
+            course_id = getattr(course, "id", None)
 
-        return courses
+            # A course ID is required to make a CanvasCourse database record
+            # skip any courses that don't have one
+            if course_id is None:
+                continue
 
+            # Retrieve name and course code 
+            course_name = getattr(course, "name", None)
+            course_code = getattr(course, "course_code", None)
+
+            # Skip courses that don't contain enough information to identify them 
+            if not course_name and not course_code:
+                continue
+
+            # Create a new CanvasCourse database record or update the existing one
+            #  Use the course code as a fall back if course name isn't available 
+            # use "unkown" if canvas doesn't provide a course code
+            # TODO term is left as none rn as I have yet to fix it 
+            db_course = self.update_canvas_course(
+                course_id,
+                course_name or course_code or "Unnamed Course",
+                course_code or "Unknown",
+                None
+            )
+
+            # Associate the retrieved courses with the user
+            user.courses.add(db_course)
+
+            #TODO: do we only want to list the ones for the current term?
+            # we could make a call to canvas to get the current term, and then
+            # maybe add like a current_term=True parameter here? so we default to only those in the current term?
+
+        # return all CanvasCourse records associated with user
+        return list(user.courses)
+
+        
     @db_session
     def create_guild(self, guild_id: int) -> DiscordGuild:
         """Create a new Discord Guild (server) in the database
