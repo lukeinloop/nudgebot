@@ -20,7 +20,7 @@ So we can keep track of when any row is touched by default.
 
 class User(db.Entity):
     # discord snowflake ID of the user
-    discord_id = PrimaryKey(int)
+    discord_id = PrimaryKey(int, size=64)
     # canvas user ID (optional, can be filled out once the access token is stored)
     canvas_id = Optional(int, unique=True)
     # canvas access token (generated from canvas settings page)
@@ -55,9 +55,9 @@ class CanvasCourse(db.Entity):
     # name of the course, from Canvas
     name = Required(str, max_len=100)
     # course code (ex: CS3203), from Canvas
-    code = Required(str, max_len=16)
+    code = Required(str, max_len=64)
     # TODO FIXME we might have to get this from the Term object, and then do some math to assign it to a human-readable semester
-    term = Required(int)
+    term = Optional(int)
 
     # entity relationships:
     users = Set(User)
@@ -66,7 +66,7 @@ class CanvasCourse(db.Entity):
 
     updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
 
-    def __init__(self, course_id: int, name: str, code: str, term: int, **kwargs):
+    def __init__(self, course_id: int, name: str, code: str, term: int | None = None, **kwargs):
         """Canvas course model for caching Canvas "Course" API objects. See 
             https://developerdocs.instructure.com/services/canvas/resources/courses
 
@@ -84,7 +84,7 @@ class CanvasCourse(db.Entity):
 
 class DiscordGuild(db.Entity):
     # guild (server) snowflake
-    guild_id = PrimaryKey(int)
+    guild_id = PrimaryKey(int, size=64)
 
     # entity relationships (no need to have users directly related to guilds, as channels are)
     channels = Set("DiscordChannel")
@@ -102,7 +102,7 @@ class DiscordGuild(db.Entity):
 
 class DiscordChannel(db.Entity):
     # channel snowflake
-    channel_id = PrimaryKey(int)
+    channel_id = PrimaryKey(int, size=64)
     # guild the channel is in
     guild_id = Required(DiscordGuild)
     #TODO: do we want to store any other data? perhaps some human-readable stuff for confirmation messages?

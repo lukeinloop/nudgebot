@@ -61,7 +61,22 @@ class NudgeBot(discord.Client):
         If a guild ID has been configured global application commands
         are copied to that guild.
         """
+
+        # Student commands
+        self.assignment_reminders = AssignmentReminders(self)
+        self.assignment_reminders.register_commands()
+
+        self.assignment_priority_list = AssignmentPriorityList(self)
+        self.submission_status = SubmissionStatus(self)
+
+        # Professor commands
+        self.canvas_announcements = CanvasAnnouncements(self)
+
+        self.poll_to_canvas_grade = PollToCanvasGrade(self)
+        self.poll_to_canvas_grade.setup_poll()
+        
         if self.guild_id is None:
+            await self.tree.sync()
             return
 
         #TODO: temporary, this should really be in like, an on_guild_join() event or something
@@ -109,17 +124,40 @@ async def link(interaction: discord.Interaction):
     """
 
     # Ask for API token in DMs so there is no risk of it being exposed in a server
-    if interaction.user.dm_channel is None:
-        await interaction.user.create_dm()
+    await interaction.response.defer(ephemeral=True)
+    try:
+        # Create a DM channel if one doesn't already exist.
+        dm_channel = interaction.user.dm_channel
 
-    assert interaction.user.dm_channel is not None
-    await interaction.user.dm_channel.send(
-        f"""Go to your canvas settings and generate a new Access Token. Copy and paste the Access Token below and send it."""
-    )
+        if dm_channel is None:
+            dm_channel = await interaction.user.create_dm()
 
-    await interaction.response.send_message(
-        "Please check your DMs for further instructions!", ephemeral=True
-    )
+        # Send Canvas instructions.
+        await dm_channel.send(
+            "Go to your Canvas settings and generate a new "
+            "Access Token. Copy and paste the Access Token below "
+            "and send it."
+        )
+
+        # Let the user know everything worked.
+        await interaction.followup.send(
+            "Please check your DMs for further instructions!",
+            ephemeral=True
+        )
+
+    except discord.Forbidden:
+        await interaction.followup.send(
+            "I couldn't send you a DM! Please enable direct "
+            "messages from server members and try again.",
+            ephemeral=True
+        )
+
+    except discord.HTTPException:
+        await interaction.followup.send(
+            "Something went wrong communicating with Discord. "
+            "Please try again later.",
+            ephemeral=True
+        )
 
 
 # Courses command to get course list

@@ -395,8 +395,8 @@ class AssignmentPriorityList:
                 # Extract info needed to display each assignment
                 name = str(assignment["name"])
                 course_name = str(assignment["course"])
-                priority = str(assignment["priority_score"])
-                points = str(assignment["points"])
+                priority = float(assignment["priority_score"])
+                points = float(assignment["points"])
                 assignment_url = assignment["url"]
 
                 # Show a link if canvas provides one, otherwise display the plain name

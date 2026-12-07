@@ -394,7 +394,7 @@ class PollToCanvasGrade:
     def setup_poll(self) -> None:
         """Add the /poll command to the bot."""
 
-        @client.tree.command(
+        @self.bot.tree.command(
             name="poll", description="Start a timed poll that gives participants Canvas points"
         )
         @app_commands.describe(
