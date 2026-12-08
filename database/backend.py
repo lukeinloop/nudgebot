@@ -18,6 +18,8 @@ user and Canvas credential operations.
 import aiosqlite
 
 import time
+from dataclasses import dataclass, field
+from typing import Iterable, List
 
 from cryptography.fernet import Fernet
 
@@ -183,6 +185,38 @@ class DBHandler:
             ")"
         )
 
+        # Each user's notification preferences (one row per user, created
+        # the first time they use /notifications)
+        await self.db.execute(
+            "CREATE TABLE IF NOT EXISTS notification_settings ("
+            "user_id INTEGER PRIMARY KEY,"
+            "reminders_enabled BOOLEAN NOT NULL DEFAULT 0,"
+            "lead_times TEXT NOT NULL DEFAULT '1440,60',"  # minutes before due, comma separated
+            "announcements_enabled BOOLEAN NOT NULL DEFAULT 0,"  # DM new Canvas announcements
+            "announcements_since TIMESTAMP,"  # only DM announcements posted after this
+            "muted_courses TEXT NOT NULL DEFAULT '',"  # Canvas course IDs, comma separated
+            "updated_at TIMESTAMP,"
+            "FOREIGN KEY(user_id) REFERENCES users(user_id)"
+            ")"
+        )
+
+        # Every notification already delivered, so nothing is sent twice.
+        # kind is 'reminder' or 'announcement'; item_key identifies the thing
+        # (for reminders it includes the due date and lead time).
+        await self.db.execute(
+            "CREATE TABLE IF NOT EXISTS sent_notifications ("
+            "sent_id INTEGER PRIMARY KEY,"
+            "user_id INTEGER NOT NULL,"
+            "kind VARCHAR(20) NOT NULL,"
+            "item_key VARCHAR(100) NOT NULL,"
+            "sent_at TIMESTAMP,"
+            "UNIQUE(user_id, kind, item_key),"
+            "FOREIGN KEY(user_id) REFERENCES users(user_id)"
+            ")"
+        )
+
+        await self.db.commit()
+
     # Checks the "users" table for the given discord user ID
     async def get_api_key(self, discord_id: int) -> str | None:
         """
@@ -203,6 +237,7 @@ class DBHandler:
             FROM users u
             JOIN canvas_credentials c ON c.user_id = u.user_id
             WHERE u.discord_id = ?
+            ORDER BY c.credential_id DESC
             LIMIT 1
             """,
             (discord_id,),
@@ -233,7 +268,7 @@ class DBHandler:
         # Find the internal database user ID from the Discord ID.
         cursor = await self.db.execute(
             """
-            SELECT 1 
+            SELECT u.user_id
             FROM users u
             WHERE u.discord_id = ?
             LIMIT 1
@@ -310,3 +345,203 @@ class DBHandler:
         await self.db.commit()
 
         return cursor.lastrowid
+
+    # === notification settings ===
+
+    _SETTINGS_COLUMNS = (
+        "reminders_enabled",
+        "lead_times",
+        "announcements_enabled",
+        "announcements_since",
+        "muted_courses",
+    )
+
+    @staticmethod
+    def _row_to_settings(row: aiosqlite.Row) -> "NotificationSettings":
+        return NotificationSettings(
+            user_id=int(row[0]),
+            discord_id=int(row[1]),
+            reminders_enabled=bool(row[2]),
+            lead_times=_int_list(row[3], descending=True),
+            announcements_enabled=bool(row[4]),
+            announcements_since=row[5],
+            muted_courses=set(_int_list(row[6])),
+        )
+
+    _SETTINGS_SELECT = """
+        SELECT s.user_id, u.discord_id, s.reminders_enabled, s.lead_times,
+               s.announcements_enabled, s.announcements_since, s.muted_courses
+        FROM notification_settings s
+        JOIN users u ON u.user_id = s.user_id
+    """
+
+    async def get_notification_settings(
+        self, discord_id: int
+    ) -> "NotificationSettings | None":
+        """
+        Get a user's notification settings.
+
+        :param discord_id: Discord snowflake ID of the user.
+        :type discord_id: int
+        :return: The settings, or None if the user never set any.
+        :rtype: NotificationSettings | None
+        """
+        cursor = await self.db.execute(
+            self._SETTINGS_SELECT + " WHERE u.discord_id = ? LIMIT 1",
+            (discord_id,),
+        )
+        row = await cursor.fetchone()
+        return self._row_to_settings(row) if row is not None else None
+
+    async def update_notification_settings(
+        self,
+        discord_id: int,
+        *,
+        reminders_enabled: bool | None = None,
+        lead_times: list[int] | None = None,
+        announcements_enabled: bool | None = None,
+        announcements_since: float | None = None,
+        muted_courses: set[int] | None = None,
+    ) -> "NotificationSettings | None":
+        """
+        Change some of a user's notification settings.
+
+        Only the arguments that are given are changed. The settings row is
+        created with defaults the first time.
+
+        :param discord_id: Discord snowflake ID of the user.
+        :type discord_id: int
+        :return: The updated settings, or None if the user doesn't exist
+            (they need to /link first).
+        :rtype: NotificationSettings | None
+        """
+        cursor = await self.db.execute(
+            "SELECT user_id FROM users WHERE discord_id = ? LIMIT 1", (discord_id,)
+        )
+        user = await cursor.fetchone()
+        if user is None:
+            return None
+        user_id = int(user[0])
+
+        await self.db.execute(
+            "INSERT OR IGNORE INTO notification_settings (user_id, updated_at) VALUES (?, ?)",
+            (user_id, time.time()),
+        )
+
+        changes: dict[str, object] = {}
+        if reminders_enabled is not None:
+            changes["reminders_enabled"] = reminders_enabled
+        if lead_times is not None:
+            changes["lead_times"] = ",".join(str(m) for m in lead_times)
+        if announcements_enabled is not None:
+            changes["announcements_enabled"] = announcements_enabled
+        if announcements_since is not None:
+            changes["announcements_since"] = announcements_since
+        if muted_courses is not None:
+            changes["muted_courses"] = ",".join(str(c) for c in sorted(muted_courses))
+
+        if changes:
+            # column names come from the fixed list above, never from user input
+            assert all(column in self._SETTINGS_COLUMNS for column in changes)
+            assignments = ", ".join(f"{column} = ?" for column in changes)
+            await self.db.execute(
+                f"UPDATE notification_settings SET {assignments}, updated_at = ? WHERE user_id = ?",
+                (*changes.values(), time.time(), user_id),
+            )
+
+        await self.db.commit()
+        return await self.get_notification_settings(discord_id)
+
+    async def get_active_notification_settings(self) -> List["NotificationSettings"]:
+        """
+        Get settings for every user with reminders or announcement DMs on.
+
+        :rtype: List[NotificationSettings]
+        """
+        cursor = await self.db.execute(
+            self._SETTINGS_SELECT
+            + " WHERE s.reminders_enabled = 1 OR s.announcements_enabled = 1"
+        )
+        return [self._row_to_settings(row) for row in await cursor.fetchall()]
+
+    async def get_sent_notification_keys(self, user_id: int, kind: str) -> set[str]:
+        """
+        Get the keys of notifications of one kind already sent to a user.
+
+        :param user_id: Internal user ID.
+        :type user_id: int
+        :param kind: ``'reminder'`` or ``'announcement'``.
+        :type kind: str
+        :rtype: set[str]
+        """
+        cursor = await self.db.execute(
+            "SELECT item_key FROM sent_notifications WHERE user_id = ? AND kind = ?",
+            (user_id, kind),
+        )
+        return {row[0] for row in await cursor.fetchall()}
+
+    async def mark_notifications_sent(
+        self, user_id: int, kind: str, keys: Iterable[str]
+    ) -> None:
+        """
+        Record that notifications were delivered. Keys already recorded are
+        ignored.
+
+        :param user_id: Internal user ID.
+        :type user_id: int
+        :param kind: ``'reminder'`` or ``'announcement'``.
+        :type kind: str
+        :param keys: Item keys to record.
+        :type keys: Iterable[str]
+        """
+        now = time.time()
+        await self.db.executemany(
+            "INSERT OR IGNORE INTO sent_notifications (user_id, kind, item_key, sent_at) VALUES (?, ?, ?, ?)",
+            [(user_id, kind, key, now) for key in keys],
+        )
+        await self.db.commit()
+
+    async def prune_sent_notifications(self, older_than: float) -> None:
+        """
+        Delete sent-notification records older than a Unix timestamp, so
+        the table doesn't grow forever. Anything older than the longest
+        lead time is safe to forget.
+
+        :param older_than: Unix timestamp.
+        :type older_than: float
+        """
+        await self.db.execute(
+            "DELETE FROM sent_notifications WHERE sent_at < ?", (older_than,)
+        )
+        await self.db.commit()
+
+
+def _int_list(text: str | None, descending: bool = False) -> list[int]:
+    """Parse a comma separated list of integers stored in the database."""
+    if not text:
+        return []
+    values = [int(part) for part in str(text).split(",") if part.strip()]
+    return sorted(values, reverse=descending)
+
+
+@dataclass
+class NotificationSettings:
+    """
+    One user's notification preferences.
+
+    :param user_id: Internal user ID.
+    :param discord_id: Discord snowflake ID, used to send DMs.
+    :param reminders_enabled: Whether assignment reminders are on.
+    :param lead_times: Minutes before a due date to remind, longest first.
+    :param announcements_enabled: Whether new Canvas announcements are DMed.
+    :param announcements_since: Unix time; only newer announcements are sent.
+    :param muted_courses: Canvas course IDs the user doesn't want notifications for.
+    """
+
+    user_id: int
+    discord_id: int
+    reminders_enabled: bool
+    lead_times: list[int]
+    announcements_enabled: bool
+    announcements_since: float | None
+    muted_courses: set[int] = field(default_factory=set)

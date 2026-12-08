@@ -11,9 +11,11 @@ Copyright 2026 Group K: Luke Sewell, Janes Le, Daniel Brown. Not open source. Al
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from typing import Any
 
 import discord
 from discord import app_commands
+from discord.ext import tasks
 import httpx
 
 from database.backend import DBHandler
@@ -41,6 +43,7 @@ class NudgeBot(discord.Client):
 
         self.guild_id: discord.Object
         self.db: DBHandler
+        self.notification_loop: Optional["tasks.Loop[Any]"] = None
 
         self.tree = app_commands.CommandTree(self)
 
@@ -51,6 +54,10 @@ class NudgeBot(discord.Client):
         If a guild ID has been configured global application commands
         are copied to that guild.
         """
+        # start the background loop that sends reminders and announcements (see notifications/)
+        if self.notification_loop is not None and not self.notification_loop.is_running():
+            self.notification_loop.start()
+
         if self.guild_id is None:
             return
 
@@ -61,6 +68,12 @@ class NudgeBot(discord.Client):
 
 intents = discord.Intents(guilds=True, messages=True, members=True, message_content=True)
 client = NudgeBot(intents=intents)
+
+# /notifications commands + the background loop that sends assignment
+# reminders, announcement DMs, and /setup_announcements channel posts
+from notifications.commands import setup_notifications
+
+client.notification_loop = setup_notifications(client)
 
 
 @client.event
