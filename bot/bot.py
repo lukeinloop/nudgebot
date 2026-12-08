@@ -180,7 +180,7 @@ async def courses(interaction: discord.Interaction):
     courses = client.backend.get_courses_by_user(interaction.user.id)
 
     if len(courses) == 0:
-        await interaction.followup.send("No active courses found.", ephemeral=True)
+        await interaction.followup.send("No active courses found. Have you linked your Canvas account yet?", ephemeral=True)
         return
 
     message_lines = []

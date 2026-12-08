@@ -97,7 +97,7 @@ class CanvasAnnouncements:
             course = self.bot.backend.get_canvas_course(course_id=course_id)
             
             if course is None:
-                await interaction.response.send_message(f"Course with course ID: {course_id} does not exist!")
+                await interaction.response.send_message(f"Course with course ID: {course_id} does not exist!", ephemeral=True)
                 return False
             elif course not in courses:
                 #TODO: "course_id" might be too vauge a number to send, replace with like "course_name" or something that we grab from canvasapi

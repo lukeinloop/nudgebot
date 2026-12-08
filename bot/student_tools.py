@@ -171,6 +171,7 @@ class AssignmentReminders:
             await interaction.followup.send(
                 "\n\n".join(message_lines),
                 ephemeral=True,
+                suppress_embeds=True
             )
     
         except httpx.HTTPStatusError as e:
