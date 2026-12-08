@@ -8,8 +8,14 @@ Copyright 2026 Group K: Luke Sewell, Janes Le, Daniel Brown. Not open source. Al
 
 # this file was modified from: https://github.com/Rapptz/discord.py/blob/v2.7.1/examples/app_commands/basic.py
 
+import asyncio
+import os
+import smtplib
+import traceback
+from collections import deque
 from collections.abc import Callable
 from datetime import datetime, timezone
+from email.message import EmailMessage
 
 import discord
 from discord import app_commands
@@ -54,6 +60,11 @@ class NudgeBot(discord.Client):
 
         self.tree = app_commands.CommandTree(self)
 
+        # performance metrics (shown by /performance)
+        self.started_at = datetime.now(timezone.utc)
+        self.commands_run = 0
+        self.monitor: PerformanceMonitor
+
     async def setup_hook(self):
         """
         Set up and synchronize NudgeBot's commands.
@@ -61,6 +72,9 @@ class NudgeBot(discord.Client):
         If a guild ID has been configured global application commands
         are copied to that guild.
         """
+
+        # performance monitor alerts go to the host's email from .env
+        self.monitor.host_email = os.environ.get("ALERT_EMAIL", "")
 
         # Student commands
         self.assignment_reminders = AssignmentReminders(self)
@@ -244,7 +258,8 @@ class PerformanceMonitor:
         self.send_email = send_email
         self.alert_cooldown = alert_cooldown
         self.error_count = 0
-        self.log: list[str] = []
+        # capped so a flood of errors can't use up memory (CWE-770)
+        self.log: deque[str] = deque(maxlen=1000)
         self._last_alert: dict[str, float] = {}
 
     def send_error_announcement(
@@ -286,3 +301,169 @@ class PerformanceMonitor:
         self._last_alert[source] = now
         self.log.append(f"SENT {details}")
         return True
+
+
+def send_alert_email(to: str, body: str) -> None:
+    """
+    Email an alert using the SMTP settings in the environment.
+
+    Needs SMTP_HOST, SMTP_USER and SMTP_PASSWORD (SMTP_PORT defaults to 587).
+    SMTP_FROM sets the sender address when the SMTP login is not an email
+    address (for example with Brevo); otherwise SMTP_USER is used.
+    Raises an error when they are missing, which PerformanceMonitor logs as
+    EMAIL FAILED instead of crashing the bot.
+
+    :param to: Address that receives the alert.
+    :type to: str
+    :param body: Text of the alert.
+    :type body: str
+    """
+    host = os.environ.get("SMTP_HOST")
+    user = os.environ.get("SMTP_USER")
+    password = os.environ.get("SMTP_PASSWORD")
+    if not (to and host and user and password):
+        raise RuntimeError("email alerts are not configured")
+
+    message = EmailMessage()
+    message["Subject"] = "NudgeBot error"
+    message["From"] = os.environ.get("SMTP_FROM") or user
+    message["To"] = to
+    message.set_content(body)
+
+    with smtplib.SMTP(host, int(os.environ.get("SMTP_PORT", "587")), timeout=10) as smtp:
+        smtp.starttls()
+        smtp.login(user, password)
+        smtp.send_message(message)
+
+
+def build_performance_text(bot: NudgeBot, now: datetime | None = None) -> str:
+    """
+    Build the message shown by /performance.
+
+    :param bot: The running bot, which holds the metrics and the monitor.
+    :type bot: NudgeBot
+    :param now: Current time (defaults to the real time).
+    :type now: datetime | None
+    :return: The performance report text.
+    :rtype: str
+    """
+    if now is None:
+        now = datetime.now(timezone.utc)
+
+    minutes = int((now - bot.started_at).total_seconds() // 60)
+    hours, minutes = divmod(minutes, 60)
+    latency = bot.latency * 1000 if bot.latency == bot.latency else 0.0  # NaN before connecting
+    alerts = "on" if bot.monitor.host_email else "off (no ALERT_EMAIL set)"
+
+    lines = [
+        "**NudgeBot performance**",
+        f"Uptime: {hours}h {minutes}m",
+        f"Latency: {latency:.0f} ms",
+        f"Commands run: {bot.commands_run}",
+        f"Errors: {bot.monitor.error_count}",
+        f"Email alerts: {alerts}",
+        "",
+        "**Recent log**",
+    ]
+    recent = list(bot.monitor.log)[-5:]
+    if recent:
+        # keep each entry short so the reply fits in one Discord message
+        lines += [f"`{entry[:300]}`" for entry in reversed(recent)]
+    else:
+        lines.append("No errors logged.")
+    return "\n".join(lines)
+
+
+@client.tree.command(name="performance")
+@app_commands.describe(test_alert="Send a test alert email through the performance monitor")
+@app_commands.default_permissions(manage_guild=True)
+async def performance(interaction: discord.Interaction, test_alert: bool = False) -> None:
+    """
+    Show NudgeBot's uptime, usage and recent errors.
+
+    With test_alert set, a labeled test error is passed through the
+    performance monitor first, so the email alert can be checked on demand.
+
+    :param interaction: The Discord interaction that triggered the command.
+    :type interaction: discord.Interaction
+    :param test_alert: Whether to send a test alert email first.
+    :type test_alert: bool
+    """
+    if not test_alert:
+        await interaction.response.send_message(
+            build_performance_text(client), ephemeral=True
+        )
+        return
+
+    # sending email is slow, so defer the reply and keep it off the event loop
+    await interaction.response.defer(ephemeral=True)
+    sent = await asyncio.to_thread(
+        client.monitor.send_error_announcement,
+        RuntimeError(f"test alert requested by {interaction.user}"),
+        "/performance test_alert",
+    )
+    print(client.monitor.log[-1])
+
+    status = "Test alert emailed." if sent else "Test alert was not emailed, see the log below."
+    await interaction.followup.send(
+        f"{status}\n\n{build_performance_text(client)}", ephemeral=True
+    )
+
+
+@client.event
+async def on_app_command_completion(
+    interaction: discord.Interaction,
+    command: app_commands.Command | app_commands.ContextMenu,
+) -> None:
+    """
+    Count every slash command that finishes without an error.
+
+    :param interaction: The Discord interaction that ran the command.
+    :type interaction: discord.Interaction
+    :param command: The command that finished.
+    :type command: app_commands.Command | app_commands.ContextMenu
+    """
+    client.commands_run += 1
+
+
+@client.tree.error
+async def on_app_command_error(
+    interaction: discord.Interaction, error: app_commands.AppCommandError
+) -> None:
+    """
+    Handle any slash command that fails.
+
+    Crashes are passed to the PerformanceMonitor, which logs them and emails
+    the host, and the user gets a short private message instead of
+    "The application did not respond". Permission problems are only explained
+    to the user, since they are not bugs.
+
+    :param interaction: The Discord interaction whose command failed.
+    :type interaction: discord.Interaction
+    :param error: What went wrong.
+    :type error: app_commands.AppCommandError
+    """
+    if isinstance(error, app_commands.CheckFailure):
+        message = "You don't have permission to use this command."
+    else:
+        original = error.original if isinstance(error, app_commands.CommandInvokeError) else error
+        source = f"/{interaction.command.name}" if interaction.command else "unknown command"
+
+        # sending email is slow, so keep it off the bot's event loop
+        await asyncio.to_thread(client.monitor.send_error_announcement, original, source)
+        print(client.monitor.log[-1])
+        traceback.print_exception(original)
+
+        message = "Something went wrong running that command. The bot's host has been notified."
+
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(message, ephemeral=True)
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
+    except discord.HTTPException:
+        pass
+
+
+# one monitor for the running bot; the email address is filled in by setup_hook
+client.monitor = PerformanceMonitor("", send_alert_email)
