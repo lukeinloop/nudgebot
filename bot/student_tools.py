@@ -7,13 +7,23 @@ import discord
 from discord import Permissions, app_commands
 import httpx
 from typing import TYPE_CHECKING
+import math
 
 if TYPE_CHECKING:
     from bot.bot import NudgeBot
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, TypedDict
 
+class PrioritizedAssignment(TypedDict):
+    name: str
+    course: str
+    due_date: datetime
+    url: str | None
+    points: float
+    grade_score: float
+    urgency_score: float
+    priority_score: float
 
 
 class AssignmentReminders:
@@ -254,7 +264,17 @@ class AssignmentReminders:
             return []
     
 class AssignmentPriorityList:
-    # TODO: Address CWE-20 and code smells
+    '''
+    Handles the 
+    '''
+    GRADE_WEIGHT = 0.60
+
+
+    URGENCY_WEIGHT = 0.40
+    POINTS_NORMALIZATION = 100
+
+    MAX_DAYS = 60
+
     def __init__(self, bot: NudgeBot):
         self.bot = bot
 
@@ -283,15 +303,8 @@ class AssignmentPriorityList:
         :type course: str | None
         """
 
-        # Validate the number of days
-        if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 60:
-            await interaction.followup.send(
-                "Invalid number of days. Please enter a value between 1 and 60.",
-                ephemeral=True,
-            )
-            return
-
-        # Validate the optional course filter
+        # CWE-20: Validate the user-supplied course input
+        # Ensure the course filter is a string and is not empty or whitespace-only 
         if course is not None:
             if not isinstance(course, str) or not course.strip():
                 await interaction.followup.send(
@@ -300,8 +313,10 @@ class AssignmentPriorityList:
                 )
                 return
 
+            # Remove any leading and trailing whitespaces to normalize input
             course = course.strip()
 
+            # Limit the course name length to prevent any excessively large input
             if len(course) > 100:
                 await interaction.followup.send(
                     "Course name cannot exceed 100 characters.",
@@ -354,35 +369,30 @@ class AssignmentPriorityList:
                 # raise an exception if canvas returns unsuccessful status
                 events_response.raise_for_status()
 
-                # convert json response into python data
-                events = events_response.json()
+                events_data = events_response.json()
 
-                # Retrieve user's active courses
                 courses_response = await http_client.get(
                     courses_url,
                     headers=headers,
                     params=courses_params,
                 )
 
-                # Same as above but for courses
                 courses_response.raise_for_status()
+
                 courses_data = courses_response.json()
+
+                # Validate external API responses before processing.
+                events = self.validate_events_response(events_data)
+
+                course_names = self.validate_courses_response(courses_data)
 
             # Create a dictionary mapping each Canvas course ID to its name
             # Use course code if name doesn't exist otherwise use fallback of "Unnamed Course"
-            course_names = {
-                canvas_course["id"]: (
-                    canvas_course.get("name")
-                    or canvas_course.get("course_code")
-                    or "Unnamed Course"
-                )
-                for canvas_course in courses_data
-            }
 
             # Use UTC to compare assignment deadlines
             now = datetime.now(timezone.utc)
 
-            prioritized_assignments = self.createPriorityList(events, days=days, course=course, now=now, course_names=course_names)
+            prioritized_assignments = self.create_priority_list(events, days=days, course=course, now=now, course_names=course_names)
 
             # if no assignments pass the filters, notify user and stop
             if not prioritized_assignments:
@@ -484,14 +494,14 @@ class AssignmentPriorityList:
                 ephemeral=True,
             )
 
-    def createPriorityList(
+    def create_priority_list(
         self,
         assignments: list[dict[str, object]],
         days: int = 7,
         course: str | None = None,
         now: datetime | None = None,
         course_names: dict[int, str] | None = None,
-    ) -> list[dict[str, object]]:
+    ) -> list[PrioritizedAssignment]:
         """
         Filter and rank assignments by point value and deadline urgency.
     
@@ -504,142 +514,250 @@ class AssignmentPriorityList:
         Returns:
             A list of qualifying assignments sorted by highest priority first
         """
-    
-        if course_names is None:
-            course_names = {}
-    
-        # Allow tests to provide a fixed time for consistent results.
+
+        # CWE-20: Validate function parameters before processing arguments
+
+        # ensure that days is an integer and reject any booleans
+        # this is necessary because python treats booleans as a subclass of int
+        if not isinstance(days, int) or isinstance(days, bool):
+            raise ValueError("days must be an integer.")
+
+        # Ensure that the requested range is within permitted limits (No negative values or high values)
+        if not 1 <= days <= self.MAX_DAYS:
+            raise ValueError(
+                f"days must be between 1 and {self.MAX_DAYS}."
+            )
+
+        # Ensure that the current time is timezone aware to prevent
+        # any errors when comparing dates with different timezone info
         if now is None:
             now = datetime.now(timezone.utc)
-    
-        # Calculate the end of the requested assignment search window
+
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware.")
+
+        # ensure the assignments parameter is a list before iterating it
+        if not isinstance(assignments, list):
+            raise ValueError("assignments must be a list.")
+
+            
+        course_names = course_names or {}
+
         end_date = now + timedelta(days=days)
-    
-        # these weights can be adjusted later, together they add up to 1.0
-        GRADE_WEIGHT = 0.60
-        URGENCY_WEIGHT = 0.40
-    
-        # Array for assignments that pass the filters as well as their scores
-        prioritized_assignments: list[dict[str, object]] = []
-    
-        # examine each event returned by the Canvas API
+
+        prioritized_assignments: list[PrioritizedAssignment] = []
+
+        # CWE-20: Validate the external assignment data before processing it 
         for event in assignments:
-    
-            # Ignore events that are not assignments
-            if event.get("type") != "assignment":
+
+            # ensure each event is a dictionary before accessing its contents
+            if not isinstance(event, dict):
                 continue
-    
-            # retrieve the details associated with assignment
-            assignment_data = event.get("assignment")
-    
-            # skip any event that doesnt contain assignment info
-            if not isinstance(assignment_data, dict):
+
+            assignment = event.get("assignment")    
+
+            # ensure the assignment field contains a dictionary
+            # ignore malformed events that do not match the expected structure
+            if not isinstance(assignment, dict):
                 continue
-    
-            assignment: dict[str, object] = assignment_data
-    
-            # retrieve assignment due date
+
+            # validate that the due date is provided as a string
             due_at = assignment.get("due_at")
-    
-            # skip assignments without a due date as they dont have any priority 
+
             if not isinstance(due_at, str):
                 continue
-    
-            # convert canvas's ISO 8601 due-date string to a datetime object
-            due_date = datetime.fromisoformat(
-                due_at.replace("Z", "+00:00")
-            )
-    
-            # Only consider upcoming assignments in the requested window, past due assignments are not included
-            if not now.date() <= due_date.date() <= end_date.date():
+
+            # attempt to convert due date into a datetime object
+            # ignore dates that do not follow the expected format
+            try:
+                due_date = datetime.fromisoformat(
+                    due_at.replace("Z", "+00:00")
+                )
+            except ValueError:
                 continue
-    
-            # retrieve course id that contains this assignment
+
+            # ensure the due date includes timezone information
+            # this prevents and invalid comparisons between timezone-aware and 
+            # non timezone-aware datetime objects
+            if due_date.tzinfo is None or due_date.utcoffset() is None:
+                continue
+
+            # Only include assignments within the requested time window.
+            if not now <= due_date <= end_date:
+                continue
+
+            # Validate the course ID before using it to retrieve course information
             course_id = assignment.get("course_id")
-    
-            if not isinstance(course_id, int):
+
+            if not isinstance(course_id, int) or isinstance(course_id, bool):
                 continue
-    
-            # look up the course name using the ID
+
             course_name = course_names.get(
                 course_id,
                 "Unknown Course",
             )
-    
-            # apply the optional course filter
+
+            # Apply the optional course filter.
             if course and course.lower() not in course_name.lower():
-                continue    
-    
-            # ignore assignments that have already been submitted
+                continue
+
+            # Ignore assignments that have already been submitted.
             if assignment.get("has_submitted_submissions", False):
                 continue
-    
-            # retrieve # of points available for the assignment
-            points_possible = assignment.get("points_possible")
-    
-            # missing or invalid point values should not crash the command
-            if not isinstance(points_possible, (int, float)):
-                points_possible = 0.0
-    
-            # convet point value to float and prevent negative numbers from reducing assignment priority
-            points_possible = max(float(points_possible), 0.0)
-    
-            # normalize assignment importance to a number between 0 and 1
-            # Higher point assignments receive a higher score
-            # Dividing by (points_possible + 100) prevents the score from increasing linearly without limit
-            # For example a 100 point assignment receives a score of 0.5
-            grade_score = points_possible / (
-                points_possible + 100.0
+
+            # Retrieve and validate assignment points.
+            points = assignment.get("points_possible", 0)
+
+            if (
+                not isinstance(points, (int, float))
+                or isinstance(points, bool)
+                or not math.isfinite(points)
+            ):
+                points = 0.0
+
+            points = max(float(points), 0.0)
+
+            # Calculate grade importance.
+            grade_score = points / (
+                points + self.POINTS_NORMALIZATION
             )
-    
-            # calculate the number of days until the deadline, max() prevnets negative values
-            hours_remaining = max(
-                (due_date - now).total_seconds() / 3600,
-                0,
-            )
-    
-            # convert remaining time from hours to days
-            days_remaining = hours_remaining / 24
-    
-            # urgency rises as the deadline approaches (at days_remaining 0 this equals 1, which is the highest priority)
+
+            # Calculate deadline urgency.
+            hours_remaining = (
+                due_date - now
+            ).total_seconds() / 3600
+
+            days_remaining = max(hours_remaining / 24, 0)
+
             urgency_score = 1 / (days_remaining + 1)
-    
-            # Combine grade importance and urgency using the assigned weights then multiply by 100 for a score out of 100   
+
+            # Calculate combined priority score.
             priority_score = 100 * (
-                GRADE_WEIGHT * grade_score
-                + URGENCY_WEIGHT * urgency_score
+                self.GRADE_WEIGHT * grade_score
+                + self.URGENCY_WEIGHT * urgency_score
             )
+
+            # Retrieve assignment information.
             name = assignment.get("name")
+
             if not isinstance(name, str):
                 name = "Unnamed Assignment"
-    
+
             assignment_url = assignment.get("html_url")
+
             if not isinstance(assignment_url, str):
                 assignment_url = None
-    
-            # save assignment details and caluclated scores for sorting and displaying in response on discord
+
             prioritized_assignments.append({
                 "name": name,
                 "course": course_name,
                 "due_date": due_date,
                 "url": assignment_url,
-                "points": points_possible,
+                "points": points,
                 "grade_score": grade_score,
                 "urgency_score": urgency_score,
                 "priority_score": priority_score,
             })
-    
-        # Sort by highest priority first
-        # if two assignments have the same score, later date comes first because the secondary sort key is reversed
+
+        # Highest priority first, earliest deadline breaks ties.
         prioritized_assignments.sort(
             key=lambda assignment: (
-                assignment["priority_score"],
+                -assignment["priority_score"],
                 assignment["due_date"],
-            ),
-            reverse=True,
+            )
         )
-    
+
         return prioritized_assignments
+
+    def validate_events_response(
+    self,
+    data: object,
+    ) -> list[dict[str, object]]:
+        """
+        Validate the overall structure of Canvas upcoming events.
+        For CWE-20        
+        """
+
+        # CWE-20: ensure the api response is a list before processing it
+        if not isinstance(data, list):
+            raise ValueError("Canvas events response must be a list.")
+
+        # limit the number of events processed to prevent really large responses
+        # from consuming an unecessary amount of resources
+        if len(data) > 1000:
+            raise ValueError("Canvas events response exceeds the size limit.")
+
+        validated_events = []
+
+        for event in data:
+
+            # Ensure each event is a dictionary
+            if not isinstance(event, dict):
+                continue
+
+            assignment = event.get("assignment")
+
+            # Only retain events containing an assignment dictionary
+            if not isinstance(assignment, dict):
+                continue
+
+            validated_events.append(event)
+
+        return validated_events
+
+
+    def validate_courses_response(
+        self,
+        data: object,
+    ) -> dict[int, str]:
+        """
+        Validate Canvas courses and return course ID-to-name mappings.
+        For CWE-20
+        """
+
+        # CWE-20: ensure the API response is a list before processing it 
+        if not isinstance(data, list):
+            raise ValueError("Canvas courses response must be a list.")
+
+        # limit the number of courses processed to prevent
+        # large responses from consuming uncessary recourses
+        if len(data) > 1000:
+            raise ValueError("Canvas courses response exceeds the size limit.")
+
+        course_names: dict[int, str] = {}
+
+        for course in data:
+            if not isinstance(course, dict):
+                continue
+
+            course_id = course.get("id")
+
+            # Reject booleans because bool is a subclass of int in python
+            if not isinstance(course_id, int) or isinstance(course_id, bool):
+                continue
+
+            if course_id <= 0:
+                continue
+
+            name = course.get("name")
+            course_code = course.get("course_code")
+
+            # Ensure course names are valid, non-empty strings
+            # use the course code as a fall back when name is unavailable 
+            if isinstance(name, str) and name.strip():
+                course_name = name.strip()
+            elif isinstance(course_code, str) and course_code.strip():
+                course_name = course_code.strip()
+            else:
+                course_name = "Unnamed Course"
+
+            # Prevent unexpectedly large values from entering discord messages
+            course_names[course_id] = course_name[:100]
+
+        return course_names
+
+
+    
 
 class SubmissionStatus:
     def __init__(self, bot: NudgeBot):

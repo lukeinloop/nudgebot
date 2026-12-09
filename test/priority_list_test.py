@@ -7,6 +7,12 @@ from bot.student_tools import AssignmentPriorityList
 NOW = datetime(2026, 10, 13, tzinfo=timezone.utc)
 
 class TestAssignmentPriority(unittest.TestCase):
+    GRADE_WEIGHT = 0.60
+    URGENCY_WEIGHT = 0.40
+    POINTS_NORMALIZATION = 100
+
+    MAX_DAYS = 60
+
     def setUp(self):
         # Set up reusable course mappings and test assignments
 
@@ -63,7 +69,7 @@ class TestAssignmentPriority(unittest.TestCase):
         ]
 
         # Call the function with the above assignments
-        result = AssignmentPriorityList.createPriorityList(self, assignments, days=7, now=NOW, course_names=self.course_names)
+        result = AssignmentPriorityList.create_priority_list(self, assignments, days=7, now=NOW, course_names=self.course_names)
 
         # We grab the ordered list of just the names
         actual_order = [assignment["name"] for assignment in result]
@@ -82,7 +88,7 @@ class TestAssignmentPriority(unittest.TestCase):
 
     # Test 2: No input
     def test_empty_assignment_list(self):
-        result = AssignmentPriorityList.createPriorityList(self, [], now=NOW, course_names=self.course_names)
+        result = AssignmentPriorityList.create_priority_list(self, [], now=NOW, course_names=self.course_names)
 
         self.assertEqual(result, [])
 
@@ -95,7 +101,7 @@ class TestAssignmentPriority(unittest.TestCase):
             points_possible=150
         )
 
-        result = AssignmentPriorityList.createPriorityList(self, [assignment], days=7, now=NOW, course_names=self.course_names)
+        result = AssignmentPriorityList.create_priority_list(self, [assignment], days=7, now=NOW, course_names=self.course_names)
 
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["name"], "Project 3")
@@ -111,7 +117,7 @@ class TestAssignmentPriority(unittest.TestCase):
             NOW + timedelta(days=8),
         )
 
-        result = AssignmentPriorityList.createPriorityList(
+        result = AssignmentPriorityList.create_priority_list(
             self,
             [assignment],
             days=7,
@@ -140,7 +146,7 @@ class TestAssignmentPriority(unittest.TestCase):
             ),
         ]
 
-        result = AssignmentPriorityList.createPriorityList(self, assignments, now=NOW, course_names=self.course_names)
+        result = AssignmentPriorityList.create_priority_list(self, assignments, now=NOW, course_names=self.course_names)
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["name"], "Quiz 3")
 
