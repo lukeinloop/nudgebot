@@ -583,7 +583,21 @@ class BackendConnection:
         return announcement
 
     @db_session
-    def get_announcement(self):
-        #TODO: docstring
-        
-        pass #TODO FIXME
+    def get_announcement(self, course_id: int, channel_id: int) -> Announcement | None:
+        """Get an Announcement model representing the configuration for Canvas announcemnets to be send in a Discord channel
+        from the database. Each announcement configuration is uniquely identified by its course ID and the channel it is sent in.
+
+        :param course_id: Canvas ID of the course
+        :type course_id: int
+        :param channel_id: Discord snowflake ID of the channel.
+        :type channel_id: int
+        :return: An Announcement model if one was found, otherwise None.
+        :rtype: Announcement | None
+        """
+
+        #TODO: input validation?
+
+        announcement: Announcement | None
+        announcement = Announcement.get(course_id=course_id, channel_id=channel_id)
+
+        return announcement
