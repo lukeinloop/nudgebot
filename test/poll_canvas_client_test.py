@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 
-from poll_grader.canvas_client import get_canvas_user_id, post_grade
+from bot.professor_tools import PollToCanvasGrade
 
 
 def mock_http_client(response):
@@ -23,7 +23,9 @@ def error_response(status):
     request = httpx.Request("PUT", "https://canvas.ou.edu")
     response = MagicMock()
     response.raise_for_status.side_effect = httpx.HTTPStatusError(
-        "Canvas API error", request=request, response=httpx.Response(status, request=request)
+        "Canvas API error",
+        request=request,
+        response=httpx.Response(status, request=request),
     )
     return response
 
@@ -32,8 +34,13 @@ class TestPostGrade(unittest.IsolatedAsyncioTestCase):
     async def test_sends_correct_request(self):
         mock_http, mock_context = mock_http_client(MagicMock())
 
-        with patch("poll_grader.canvas_client.httpx.AsyncClient", return_value=mock_context):
-            await post_grade("fake_token", "123", "456", 999, 2.5)
+        with patch(
+            "bot.professor_tools.canvas_client.httpx.AsyncClient",
+            return_value=mock_context,
+        ):
+            await PollToCanvasGrade.post_grade(
+                self, "fake_token", "123", "456", 999, 2.5
+            )
 
         mock_http.put.assert_awaited_once_with(
             "https://canvas.ou.edu/api/v1/courses/123/assignments/456/submissions/999",
@@ -44,17 +51,29 @@ class TestPostGrade(unittest.IsolatedAsyncioTestCase):
     async def test_whole_number_points(self):
         mock_http, mock_context = mock_http_client(MagicMock())
 
-        with patch("poll_grader.canvas_client.httpx.AsyncClient", return_value=mock_context):
-            await post_grade("fake_token", "123", "456", 999, 2.0)
+        with patch(
+            "bot.professor_tools.canvas_client.httpx.AsyncClient",
+            return_value=mock_context,
+        ):
+            await PollToCanvasGrade.post_grade(
+                self, "fake_token", "123", "456", 999, 2.0
+            )
 
-        self.assertEqual(mock_http.put.call_args.kwargs["data"], {"submission[posted_grade]": "2"})
+        self.assertEqual(
+            mock_http.put.call_args.kwargs["data"], {"submission[posted_grade]": "2"}
+        )
 
     async def test_canvas_error_raises(self):
         _, mock_context = mock_http_client(error_response(403))
 
-        with patch("poll_grader.canvas_client.httpx.AsyncClient", return_value=mock_context):
+        with patch(
+            "bot.professor_tools.canvas_client.httpx.AsyncClient",
+            return_value=mock_context,
+        ):
             with self.assertRaises(httpx.HTTPStatusError):
-                await post_grade("student_token", "123", "456", 999, 2)
+                await PollToCanvasGrade.post_grade(
+                    self, "student_token", "123", "456", 999, 2
+                )
 
 
 class TestGetCanvasUserId(unittest.IsolatedAsyncioTestCase):
@@ -63,8 +82,13 @@ class TestGetCanvasUserId(unittest.IsolatedAsyncioTestCase):
         response.json.return_value = {"id": 321, "name": "Test Student"}
         mock_http, mock_context = mock_http_client(response)
 
-        with patch("poll_grader.canvas_client.httpx.AsyncClient", return_value=mock_context):
-            self.assertEqual(await get_canvas_user_id("fake_token"), 321)
+        with patch(
+            "bot.professor_tools.canvas_client.httpx.AsyncClient",
+            return_value=mock_context,
+        ):
+            self.assertEqual(
+                await PollToCanvasGrade.get_canvas_user_id(self, "fake_token"), 321
+            )
 
         mock_http.get.assert_awaited_once_with(
             "https://canvas.ou.edu/api/v1/users/self",
@@ -74,9 +98,12 @@ class TestGetCanvasUserId(unittest.IsolatedAsyncioTestCase):
     async def test_bad_token_raises(self):
         _, mock_context = mock_http_client(error_response(401))
 
-        with patch("poll_grader.canvas_client.httpx.AsyncClient", return_value=mock_context):
+        with patch(
+            "bot.professor_tools.canvas_client.httpx.AsyncClient",
+            return_value=mock_context,
+        ):
             with self.assertRaises(httpx.HTTPStatusError):
-                await get_canvas_user_id("bad_token")
+                await PollToCanvasGrade.get_canvas_user_id(self, "bad_token")
 
 
 if __name__ == "__main__":

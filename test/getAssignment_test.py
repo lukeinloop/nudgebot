@@ -2,12 +2,16 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from bot.bot import assignments, client
+from bot.student_tools import AssignmentReminders
+from bot.bot import client
 
 
 class TestAssignments(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
+        self.bot = client
+        self.assignment_reminders = AssignmentReminders(self.bot)
+
         # Mock Discord interaction
         self.interaction = MagicMock()
         self.interaction.user.id = 123456789
@@ -16,14 +20,13 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
 
         # Mock Canvas database
         self.mock_db = MagicMock()
-        self.mock_db.get_api_key = AsyncMock(
-            return_value="fake_canvas_token"
-        )
+        mock_user = MagicMock()
+        mock_user.access_token = "fake_canvas_token"
+
+        self.mock_db.get_user = MagicMock(return_value=mock_user)
 
         # Fake assignment due tomorrow
-        self.due_date = (
-            datetime.now(timezone.utc) + timedelta(days=1)
-        ).isoformat()
+        self.due_date = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
 
         # Fake Canvas assignment data
         self.fake_events = [
@@ -33,8 +36,8 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
                     "name": "Homework 1",
                     "due_at": self.due_date,
                     "course_id": 101,
-                    "html_url": "https://canvas.ou.edu/test1"
-                }
+                    "html_url": "https://canvas.ou.edu/test1",
+                },
             },
             {
                 "type": "assignment",
@@ -42,20 +45,18 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
                     "name": "Project 1",
                     "due_at": self.due_date,
                     "course_id": 102,
-                    "html_url": "https://canvas.ou.edu/test2"
-                }
-            }
+                    "html_url": "https://canvas.ou.edu/test2",
+                },
+            },
         ]
 
         # Fake Canvas courses
         self.fake_courses = [
             {"id": 101, "name": "Software Engineering"},
-            {"id": 102, "name": "Digital Design"}
+            {"id": 102, "name": "Digital Design"},
         ]
 
-    async def run_assignments(
-        self, events, courses, days=7, course=None
-    ):
+    async def run_assignments(self, events, courses, days=7, course=None):
         # Mock upcoming assignments response
         mock_events_response = MagicMock()
         mock_events_response.json.return_value = events
@@ -66,50 +67,33 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
 
         # Mock HTTP client
         mock_http = AsyncMock()
-        mock_http.get.side_effect = [
-            mock_events_response,
-            mock_courses_response
-        ]
+        mock_http.get.side_effect = [mock_events_response, mock_courses_response]
 
         # Mock async context manager
         mock_http_context = MagicMock()
-        mock_http_context.__aenter__ = AsyncMock(
-            return_value=mock_http
-        )
-        mock_http_context.__aexit__ = AsyncMock(
-            return_value=None
-        )
+        mock_http_context.__aenter__ = AsyncMock(return_value=mock_http)
+        mock_http_context.__aexit__ = AsyncMock(return_value=None)
 
         # Run the actual assignments command
-        with patch.object(
-            client, "db", self.mock_db, create=True
-        ), patch(
-            "bot.bot.httpx.AsyncClient",
-            return_value=mock_http_context
+        with patch.object(self.bot, "backend", self.mock_db, create=True), patch(
+            "bot.student_tools.httpx.AsyncClient", return_value=mock_http_context
         ):
-            await assignments.callback(
-                self.interaction,
-                days=days,
-                course=course
+            await self.assignment_reminders.assignments(
+                self.interaction, days=days, course=course
             )
 
         return mock_http
 
     # Test 1: Valid assignment retrieval
     async def test_get_assignments(self):
-        mock_http = await self.run_assignments(
-            self.fake_events,
-            self.fake_courses
-        )
+        mock_http = await self.run_assignments(self.fake_events, self.fake_courses)
 
         # Verify both Canvas API calls
         self.assertEqual(mock_http.get.await_count, 2)
 
         # Verify assignment names are displayed
         self.interaction.followup.send.assert_awaited_once()
-        message = (
-            self.interaction.followup.send.await_args.args[0]
-        )
+        message = self.interaction.followup.send.await_args.args[0]
 
         self.assertIn("Homework 1", message)
         self.assertIn("Project 1", message)
@@ -118,27 +102,19 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
 
     # Test 2: No upcoming assignments
     async def test_no_assignments(self):
-        await self.run_assignments(
-            [],
-            self.fake_courses
-        )
+        await self.run_assignments([], self.fake_courses)
 
         self.interaction.followup.send.assert_awaited_once_with(
-            "No assignments due in the next 7 days.",
-            ephemeral=True
+            "No assignments due in the next 7 days.", ephemeral=True
         )
 
     # Test 3: Filter assignments by course
     async def test_course_filter(self):
         await self.run_assignments(
-            self.fake_events,
-            self.fake_courses,
-            course="Software Engineering"
+            self.fake_events, self.fake_courses, course="Software Engineering"
         )
 
-        message = (
-            self.interaction.followup.send.await_args.args[0]
-        )
+        message = self.interaction.followup.send.await_args.args[0]
 
         # Only Software Engineering assignments
         self.assertIn("Homework 1", message)
@@ -148,30 +124,21 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
 
     # Test 4: User without linked Canvas
     async def test_unlinked_user(self):
-        self.mock_db.get_api_key = AsyncMock(
-            return_value=None
-        )
+        self.mock_db.get_user = MagicMock(return_value=None)
 
-        with patch.object(
-            client, "db", self.mock_db, create=True
-        ):
-            await assignments.callback(
-                self.interaction,
-                days=7,
-                course=None
+        with patch.object(self.bot, "backend", self.mock_db, create=True):
+            await self.assignment_reminders.assignments(
+                self.interaction, days=7, course=None
             )
 
         self.interaction.followup.send.assert_awaited_once_with(
-            "You haven't linked your Canvas account yet. "
-            "Use /link to get started.",
-            ephemeral=True
+            "You haven't linked your Canvas account yet. " "Use /link to get started.",
+            ephemeral=True,
         )
 
     # Test 5: Boundary - Assignment outside date range
     async def test_assignment_outside_date_range(self):
-        future_date = (
-            datetime.now(timezone.utc) + timedelta(days=30)
-        ).isoformat()
+        future_date = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
 
         future_events = [
             {
@@ -180,33 +147,25 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
                     "name": "Future Homework",
                     "due_at": future_date,
                     "course_id": 101,
-                    "html_url": "https://canvas.ou.edu/future"
-                }
+                    "html_url": "https://canvas.ou.edu/future",
+                },
             }
         ]
 
-        await self.run_assignments(
-            future_events,
-            self.fake_courses,
-            days=7
-        )
+        await self.run_assignments(future_events, self.fake_courses, days=7)
 
         self.interaction.followup.send.assert_awaited_once_with(
-            "No assignments due in the next 7 days.",
-            ephemeral=True
+            "No assignments due in the next 7 days.", ephemeral=True
         )
 
     # Test 6: Incorrect - Invalid course filter
     async def test_invalid_course(self):
         await self.run_assignments(
-            self.fake_events,
-            self.fake_courses,
-            course="Nonexistent Course"
+            self.fake_events, self.fake_courses, course="Nonexistent Course"
         )
 
         self.interaction.followup.send.assert_awaited_once_with(
-            "No assignments due in the next 7 days.",
-            ephemeral=True
+            "No assignments due in the next 7 days.", ephemeral=True
         )
 
     # Test 7: Edge - Assignment missing due date
@@ -218,26 +177,20 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
                     "name": "Homework Without Due Date",
                     "due_at": None,
                     "course_id": 101,
-                    "html_url": "https://canvas.ou.edu/test"
-                }
+                    "html_url": "https://canvas.ou.edu/test",
+                },
             }
         ]
 
-        await self.run_assignments(
-            events,
-            self.fake_courses
-        )
+        await self.run_assignments(events, self.fake_courses)
 
         self.interaction.followup.send.assert_awaited_once_with(
-            "No assignments due in the next 7 days.",
-            ephemeral=True
+            "No assignments due in the next 7 days.", ephemeral=True
         )
 
     # Test 8: Boundary - Maximum 60-day range
     async def test_maximum_days(self):
-        future_date = (
-            datetime.now(timezone.utc) + timedelta(days=59)
-        ).isoformat()
+        future_date = (datetime.now(timezone.utc) + timedelta(days=59)).isoformat()
 
         events = [
             {
@@ -246,22 +199,16 @@ class TestAssignments(unittest.IsolatedAsyncioTestCase):
                     "name": "Final Project",
                     "due_at": future_date,
                     "course_id": 101,
-                    "html_url": "https://canvas.ou.edu/final"
-                }
+                    "html_url": "https://canvas.ou.edu/final",
+                },
             }
         ]
 
-        await self.run_assignments(
-            events,
-            self.fake_courses,
-            days=60
-        )
+        await self.run_assignments(events, self.fake_courses, days=60)
 
         self.interaction.followup.send.assert_awaited_once()
 
-        message = (
-            self.interaction.followup.send.await_args.args[0]
-        )
+        message = self.interaction.followup.send.await_args.args[0]
 
         self.assertIn("Final Project", message)
         self.assertIn("Software Engineering", message)
