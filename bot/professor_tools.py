@@ -22,8 +22,11 @@ class CanvasAnnouncements:
     def __init__(self, bot: NudgeBot):
         self.bot = bot
 
-        command = self.bot.tree.command()(self.setup_announcements)
-        command.autocomplete("course_id")(self.course_autocomplete)
+        announcement_command = self.bot.tree.command()(self.setup_announcements)
+        announcement_command.autocomplete("course_id")(self.course_autocomplete)
+
+        remove_command = self.bot.tree.command()(self.remove_announcements)
+        remove_command.autocomplete("course_id")(self.remove_autocomplete)
 
     @app_commands.describe(
         course_id="Canvas course ID to pull announcements from",
@@ -116,6 +119,69 @@ class CanvasAnnouncements:
             return True
     
     async def course_autocomplete(self, interaction: discord.Interaction, current: str) -> List[app_commands.Choice[int]]:
+        """Autocomplete options for the /setup_announcements command.
+
+        :param interaction: The interaction being passed to the command.
+        :type interaction: discord.Interaction
+        :param current: The current value typed into the input.
+        :type current: str
+        :return: A list of name,value pairs, with Canvas course names and IDs.
+        :rtype: List[app_commands.Choice[str]]
+        """
+
+        choices = []
+
+        # grab the courses the user is in
+        courses = self.bot.backend.get_courses_by_user(interaction.user.id)
+
+        #TODO: do some kind of sorting? filter by what the user has currently typed?
+
+        # list them as options
+        for course in courses:
+            choices.append(app_commands.Choice(name=course.name, value=course.course_id))
+        
+        return choices
+
+    @app_commands.describe(
+        course_id="Canvas course ID to turn off announcements for",
+        channel="Discord channel to turn off announcements in"
+    )
+    async def remove_announcements(
+        self,
+        interaction: discord.Interaction,
+        course_id: int,
+        channel: discord.TextChannel,
+    ) -> bool:
+        """
+        Remove Canvas announcement notifications.
+    
+        The bot will periodically poll Canvas for new announcements and send them in the configured channels.
+        Must be a professor to turn announcements off.
+    
+        :param course_id: Canvas ID of the course announcements are currently configured for.
+        :type course_id: int
+        :param channel: Channel that announcements are currently set up in.
+        :type channel: discord.TextChannel
+        :return: A boolean indicating whether the announcements were turned off or not.
+        :rtype: bool
+        """
+
+        with db_session:
+            announcement = self.bot.backend.get_announcement(course_id, channel.id)
+
+            if announcement is None:
+                await interaction.response.send_message("Announcements are not configured for that course and channel!", ephemeral=True)
+                return False
+
+            else:
+                self.bot.backend.delete_announcement(course_id, channel.id)
+                await interaction.response.send_message(f"Announcements will no longer be sent for course: {course_id} and channel: {channel.name}", ephemeral=True)
+                return True
+            
+        return False
+
+    
+    async def remove_autocomplete(self, interaction: discord.Interaction, current: str) -> List[app_commands.Choice[int]]:
         """Autocomplete options for the /setup_announcements command.
 
         :param interaction: The interaction being passed to the command.

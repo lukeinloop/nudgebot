@@ -15,6 +15,7 @@ from os import environ
 from typing import List
 
 from canvasapi import Canvas
+from canvasapi.exceptions import InvalidAccessToken
 from pony.orm import Database, db_session, select
 from backend.models import *
 
@@ -63,17 +64,27 @@ class BackendConnection:
         user: User | None
         user = User.get(discord_id=discord_id)
 
+        api = Canvas(environ["CANVAS_URL"], access_token)
+
+        # Using self tells Canvas to identify the user based off the access token
+        try:
+            canvas_user = api.get_user("self")
+        except InvalidAccessToken:
+            # access token has expired, so reset canvas ID to None I guess?
+            canvas_user = None
+
         if user is None:
             # create a new one
-            user = User(discord_id, access_token, canvas_id=canvas_id, role=role)
+            user = User(discord_id, access_token, canvas_id=getattr(canvas_user, "id", None), role=role)
         
         else:
             # otherwise, update the user
             user.access_token = access_token
-            user.canvas_id = canvas_id
             user.role = role
 
-        #TODO: do we want to grab the user's canvas ID from the api? is that something that should even be passed in this function???
+            if canvas_id is None:
+                user.canvas_id = getattr(canvas_user, "id", None)
+
         #TODO: also do we want to store and keep track of and get when the access token expires? maybe?
 
         self.db.commit()
@@ -228,7 +239,11 @@ class BackendConnection:
 
         # Retrieve the Canvas user associated with the access token. 
         # Using self tells Canvas to identify the user based off the access token
-        canvas_user = api.get_user("self")
+        try:
+            canvas_user = api.get_user("self")
+        except InvalidAccessToken:
+            # user access token is malformed or has expired
+            return []
 
         # If the user's Canvas ID hasn't been saved into the databse yet, retrieve it from Canvas and update User model.
         if user.canvas_id is None:
@@ -568,7 +583,44 @@ class BackendConnection:
         return announcement
 
     @db_session
-    def get_announcement(self):
-        #TODO: docstring
+    def get_announcement(self, course_id: int, channel_id: int) -> Announcement | None:
+        """Get an Announcement model representing the configuration for Canvas announcemnets to be send in a Discord channel
+        from the database. Each announcement configuration is uniquely identified by its course ID and the channel it is sent in.
+
+        :param course_id: Canvas ID of the course
+        :type course_id: int
+        :param channel_id: Discord snowflake ID of the channel.
+        :type channel_id: int
+        :return: An Announcement model if one was found, otherwise None.
+        :rtype: Announcement | None
+        """
+
+        #TODO: input validation?
+
+        announcement: Announcement | None
+        announcement = Announcement.get(course_id=course_id, channel_id=channel_id)
+
+        return announcement
+
+    @db_session
+    def delete_announcement(self, course_id: int, channel_id: int) -> bool:
+        """Delete the Announcement instance identified by its course ID and channel ID.
+        Once deleted, announcements will no longer be polled from that course and sent to
+        that Discord channel.
+
+        :param course_id: Canvas ID of the course announcements are configured for
+        :type course_id: int
+        :param channel_id: Discord snowflake ID of the channel announcements are configured to send in
+        :type channel_id: int
+        :return: True if the announcement was deleted, False otherwise (e.g. it could not be found.)
+        :rtype: bool
+        """
+
+        announcement = self.get_announcement(course_id, channel_id)
         
-        pass #TODO FIXME
+        if announcement is None:
+            return False
+        else:
+            Announcement.delete(announcement)
+            return True
+
