@@ -265,7 +265,13 @@ class AssignmentReminders:
     
 class AssignmentPriorityList:
     '''
-    Handles the 
+    Retrieves, filters, and ranks upcoming assignments based on 
+    assignment point values and deadline urgency.
+
+    The class provides a discord command that allows users to view prioritized assignments
+    within a specified number of days with an optional course filter.
+
+    Priority scores are calculated using weighted grade importantance and deadline urgency.
     '''
     GRADE_WEIGHT = 0.60
 
@@ -276,6 +282,13 @@ class AssignmentPriorityList:
     MAX_DAYS = 60
 
     def __init__(self, bot: NudgeBot):
+        """
+        Initialize the AssignmentPriorityList instance and register the priority_list command
+        with the Discord bot.
+
+        :param bot: The discord bot instance used to register commands and access backend.
+        :type bot: NudgeBot
+        """
         self.bot = bot
 
         self.bot.tree.command()(self.priority_list)
@@ -293,7 +306,6 @@ class AssignmentPriorityList:
         Retrieve upcoming Canvas assignments and rank them by priority using createPriorityList().
 
         Priority is based on assignment point value and deadline urgency.
-        In the future point value will be replaced with grade weight. 
 
         :param interaction: The Discord interaction that triggered the command.
         :type interaction: discord.Interaction
@@ -386,9 +398,6 @@ class AssignmentPriorityList:
 
                 course_names = self.validate_courses_response(courses_data)
 
-            # Create a dictionary mapping each Canvas course ID to its name
-            # Use course code if name doesn't exist otherwise use fallback of "Unnamed Course"
-
             # Use UTC to compare assignment deadlines
             now = datetime.now(timezone.utc)
 
@@ -432,10 +441,10 @@ class AssignmentPriorityList:
                 due_timestamp = int(due_date.timestamp())
 
                 # Extract info needed to display each assignment
-                name = str(assignment["name"])
-                course_name = str(assignment["course"])
-                priority = float(assignment["priority_score"])
-                points = float(assignment["points"])
+                name = assignment["name"]
+                course_name = assignment["course"]
+                priority = assignment["priority_score"]
+                points = assignment["points"]
                 assignment_url = assignment["url"]
 
                 # Show a link if canvas provides one, otherwise display the plain name
@@ -503,16 +512,37 @@ class AssignmentPriorityList:
         course_names: dict[int, str] | None = None,
     ) -> list[PrioritizedAssignment]:
         """
-        Filter and rank assignments by point value and deadline urgency.
+        Validate, filter, and rank canvas assignments. 
+
+        Assignments are filtered to include only those with valid, 
+        upcoming deadlines with the requested time range. An optional
+        course name can be provided to filter the results further.
+
+        Each eligible assignment receives a priority score calculated
+        using a weighted combination of grade importance and deadline urgency.
+        Results are sorted from highest to lowest priority with deadlines uses to break
+        ties.
     
-        Args:
-            assignments: A list of assignment dictionaries
-            days: Number of days to look ahead
-            course: Optional course name filter
-            now: Current time provided for testing or defaults to current time in UTC
-    
-        Returns:
-            A list of qualifying assignments sorted by highest priority first
+        :param assignments: List of Canvas event dictionaries containing
+                     assignment information.
+        :type assignments: list[dict[str, object]]
+        :param days: Number of days ahead to include assignments.
+                     must be between 1 and MAX_DAYS.
+        :type days: int
+        :param course: Optional course name used to filter assignments.
+        :type course: str | None
+        :param now: Timezone-aware datetime used as the reference time
+                    for calculating assignment deadlines. Defaults to
+                    the current UTC time.
+        :type now: datetime | None
+        :param course_names: Mapping of Canvas course IDs to course names.
+                            Used to identify and filter assignments by course.
+        :type course_names: dict[int, str] | None
+
+        :return: A list of validated assignment dictionaries containing
+                assignment details, calculated scores, and priority rankings.
+                Results are sorted from highest to lowest priority.
+        :rtype: list[PrioritizedAssignment]
         """
 
         # CWE-20: Validate function parameters before processing arguments
@@ -670,12 +700,25 @@ class AssignmentPriorityList:
         return prioritized_assignments
 
     def validate_events_response(
-    self,
-    data: object,
+        self,
+        data: object,
     ) -> list[dict[str, object]]:
         """
         Validate the overall structure of Canvas upcoming events.
         For CWE-20        
+
+        Ensures that the response is a list and does not exceed the
+        maximum permitted number of events. Invalid entries and events
+        without a valid assignment dictionary are disregarded.
+
+        This validation helps prevent unexpected, potentially malicious, external API data from
+        being processed by the application.
+
+        :param data: raw JSON response containing Canvas upcoming events.
+        :type data: object
+
+        :return: A list containing only events with valid assignment dictionaries.
+        :rtype: list[dict[str, object]]
         """
 
         # CWE-20: ensure the api response is a list before processing it
@@ -713,6 +756,21 @@ class AssignmentPriorityList:
         """
         Validate Canvas courses and return course ID-to-name mappings.
         For CWE-20
+
+        Ensures that the response is a list and does not exceed the
+        maximum permitted number of courses. Invalid course entries are
+        discarded, and courses without a valid name use their course
+        code or a default name instead.
+
+        Course names are limited to 100 characters to prevent excessively
+        large values from entering Discord messages.
+
+        :param data: Raw JSON response containing Canvas course information.
+        :type data: object
+
+        :return: A dictionary mapping valid Canvas course IDs to their
+                corresponding course names.
+        :rtype: dict[int, str]
         """
 
         # CWE-20: ensure the API response is a list before processing it 
