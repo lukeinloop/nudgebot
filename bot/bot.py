@@ -24,7 +24,7 @@ from bot.student_tools import (
     SubmissionStatus,
 )
 
-from bot.professor_tools import ( 
+from bot.professor_tools import (
     CanvasAnnouncements,
     PollToCanvasGrade,
 )
@@ -74,12 +74,12 @@ class NudgeBot(discord.Client):
 
         self.poll_to_canvas_grade = PollToCanvasGrade(self)
         self.poll_to_canvas_grade.setup_poll()
-        
+
         if self.guild_id is None:
             await self.tree.sync()
             return
 
-        #TODO: temporary, this should really be in like, an on_guild_join() event or something
+        # TODO: temporary, this should really be in like, an on_guild_join() event or something
         self.backend.create_guild(self.guild_id.id)
 
         # This copies the global commands over to your guild.
@@ -87,11 +87,13 @@ class NudgeBot(discord.Client):
         await self.tree.sync(guild=self.guild_id)
 
     async def poll_for_announcements(self):
-        #TODO figure out how we're going to do this
+        # TODO figure out how we're going to do this
         pass
 
 
-intents = discord.Intents(guilds=True, messages=True, members=True, message_content=True)
+intents = discord.Intents(
+    guilds=True, messages=True, members=True, message_content=True
+)
 client = NudgeBot(intents=intents)
 
 
@@ -141,22 +143,21 @@ async def link(interaction: discord.Interaction):
 
         # Let the user know everything worked.
         await interaction.followup.send(
-            "Please check your DMs for further instructions!",
-            ephemeral=True
+            "Please check your DMs for further instructions!", ephemeral=True
         )
 
     except discord.Forbidden:
         await interaction.followup.send(
             "I couldn't send you a DM! Please enable direct "
             "messages from server members and try again.",
-            ephemeral=True
+            ephemeral=True,
         )
 
     except discord.HTTPException:
         await interaction.followup.send(
             "Something went wrong communicating with Discord. "
             "Please try again later.",
-            ephemeral=True
+            ephemeral=True,
         )
 
 
@@ -176,11 +177,14 @@ async def courses(interaction: discord.Interaction):
     """
     await interaction.response.defer(ephemeral=True)
 
-    #TODO this entire function (the courses command) might need an @db_session decorator too?
+    # TODO this entire function (the courses command) might need an @db_session decorator too?
     courses = client.backend.get_courses_by_user(interaction.user.id)
 
     if len(courses) == 0:
-        await interaction.followup.send("No active courses found. Have you linked your Canvas account yet?", ephemeral=True)
+        await interaction.followup.send(
+            "No active courses found. Have you linked your Canvas account yet?",
+            ephemeral=True,
+        )
         return
 
     message_lines = []
@@ -189,7 +193,6 @@ async def courses(interaction: discord.Interaction):
 
     # Send the finalized list
     await interaction.followup.send("\n".join(message_lines), ephemeral=True)
-
 
 
 # !!! THIS IS ONLY FOR INTERACTING IN DMS !!!
@@ -215,7 +218,6 @@ async def on_message(message: discord.Message):
     if type(message.channel) == discord.DMChannel:
         # this is someone trying to give us their API token, so store it
         client.backend.update_user(message.author.id, message.content.strip())
-
 
     # otherwise, do nothing
     return

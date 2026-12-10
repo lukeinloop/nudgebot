@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 from collections.abc import Mapping
 from typing import Any, TypedDict
 
+
 class PrioritizedAssignment(TypedDict):
     name: str
     course: str
@@ -33,14 +34,12 @@ class AssignmentReminders:
     def register_commands(self):
         command = self.bot.tree.command()(self.assignments)
 
-        command.autocomplete("course")(
-            self.assignments_course_autocomplete
-        )
-
+        command.autocomplete("course")(self.assignments_course_autocomplete)
 
     # Assignments command to get upcoming Canvas assignments
-    @app_commands.describe(days="Number of days ahead to show assignments",
-                       course="Course name to filter assignments by",
+    @app_commands.describe(
+        days="Number of days ahead to show assignments",
+        course="Course name to filter assignments by",
     )
     async def assignments(
         self,
@@ -50,11 +49,11 @@ class AssignmentReminders:
     ):
         """
         Retrieve and display the user's upcoming Canvas assignments.
-    
+
         The user's stored Canvas API key is used to retrieve upcoming
         assignments from Canvas. Assignments are filtered by the specified
         number of days and can optionally be filtered by course.
-    
+
         :param interaction: The Discord interaction that triggered the command.
         :type interaction: discord.Interaction
         :param days: Number of days ahead to show upcoming assignments.
@@ -62,12 +61,12 @@ class AssignmentReminders:
         :param course: Optional course name used to filter assignments.
         :type course: str | None
         """
-        
+
         await interaction.response.defer(ephemeral=True)
-    
+
         # Get the user's Canvas API key
         user = self.bot.backend.get_user(interaction.user.id)
-    
+
         if not user:
             await interaction.followup.send(
                 "You haven't linked your Canvas account yet. Use /link to get started.",
@@ -76,23 +75,25 @@ class AssignmentReminders:
             return
 
         api_key = user.access_token
-    
+
         url = "https://canvas.ou.edu/api/v1/users/self/upcoming_events"
         headers = {"Authorization": f"Bearer {api_key}"}
-    
+
         courses_url = "https://canvas.ou.edu/api/v1/courses"
-        courses_params: httpx.QueryParams = httpx.QueryParams({
-        "per_page": "100",
-        "enrollment_state": "active",
-        })
-    
+        courses_params: httpx.QueryParams = httpx.QueryParams(
+            {
+                "per_page": "100",
+                "enrollment_state": "active",
+            }
+        )
+
         try:
             async with httpx.AsyncClient() as http_client:
                 # Get upcoming assignments
                 response = await http_client.get(url, headers=headers)
                 response.raise_for_status()
                 events = response.json()
-    
+
                 # Get active courses
                 courses_response = await http_client.get(
                     courses_url,
@@ -101,104 +102,98 @@ class AssignmentReminders:
                 )
                 courses_response.raise_for_status()
                 courses_data = courses_response.json()
-    
+
                 course_names = {}
-    
+
             for canvas_course in courses_data:
                 course_id = canvas_course.get("id")
                 course_name = canvas_course.get("name") or canvas_course.get(
                     "course_code", "Unnamed Course"
                 )
-    
+
                 course_names[course_id] = course_name
-    
+
             now = datetime.now(timezone.utc)
             end_date = now + timedelta(days=days)
-    
+
             upcoming_assignments = []
-    
+
             for event in events:
                 if event.get("type") != "assignment":
                     continue
-    
+
                 assignment = event.get("assignment")
-    
+
                 if not assignment:
                     continue
-    
+
                 due_at = assignment.get("due_at")
-    
+
                 if not due_at:
                     continue
-    
-                due_date = datetime.fromisoformat(
-                    due_at.replace("Z", "+00:00")
-                )
-    
+
+                due_date = datetime.fromisoformat(due_at.replace("Z", "+00:00"))
+
                 if not (now <= due_date <= end_date):
                     continue
-    
+
                 course_id = assignment.get("course_id")
                 course_name = course_names.get(course_id, "Unknown Course")
-    
+
                 # If the user selected a course, only include matching assignments
                 if course and course.lower() not in course_name.lower():
                     continue
-    
-                upcoming_assignments.append(
-                    (due_date, assignment, course_name)
-                )
-    
+
+                upcoming_assignments.append((due_date, assignment, course_name))
+
             upcoming_assignments.sort(key=lambda item: item[0])
-    
+
             if not upcoming_assignments:
                 await interaction.followup.send(
                     f"No assignments due in the next {days} days.",
                     ephemeral=True,
                 )
                 return
-    
+
             if course:
                 heading = f"**Upcoming {course} assignments - next {days} days**\n"
-            else: 
+            else:
                 heading = f"**Upcoming assignments - next {days} days**\n"
-    
+
             message_lines = [heading]
-    
+
             for due_date, assignment, course_name in upcoming_assignments:
                 name = assignment.get("name", "Unnamed Assignment")
                 assignment_url = assignment.get("html_url")
-    
+
                 timestamp = int(due_date.timestamp())
-    
+
                 message_lines.append(
                     f"**{name}**\n"
                     f"Course: `{course_name}`\n"
                     f"Due: <t:{timestamp}:F> (<t:{timestamp}:R>)\n"
                     f"[Open in Canvas]({assignment_url})"
                 )
-    
+
             await interaction.followup.send(
-                "\n\n".join(message_lines),
-                ephemeral=True,
-                suppress_embeds=True
+                "\n\n".join(message_lines), ephemeral=True, suppress_embeds=True
             )
-    
+
         except httpx.HTTPStatusError as e:
             await interaction.followup.send(
                 f"Failed to retrieve assignments. "
                 f"Canvas API returned error status: {e.response.status_code}",
                 ephemeral=True,
             )
-    
+
         except Exception as e:
             print(f"Assignments error: {e}")
-    
+
             await interaction.followup.send(
                 "An unexpected error occurred while retrieving assignments.",
                 ephemeral=True,
             )
-    
+
     # Autocomplete function for assigments command
     async def assignments_course_autocomplete(
         self,
@@ -207,10 +202,10 @@ class AssignmentReminders:
     ) -> list[app_commands.Choice[str]]:
         """
         Provide course name suggestions for the assignments command.
-    
+
         Retrieves the user's active Canvas courses and filters the course
         names based on the text currently entered by the user.
-    
+
         :param interaction: The Discord interaction that triggered the autocomplete.
         :type interaction: discord.Interaction
         :param current: The current text entered in the course option.
@@ -219,19 +214,19 @@ class AssignmentReminders:
         :rtype: list[app_commands.Choice[str]]
         """
         user = self.bot.backend.get_user(interaction.user.id)
-    
+
         if not user:
             return []
 
         api_key = user.access_token
-    
+
         url = "https://canvas.ou.edu/api/v1/courses"
         headers = {"Authorization": f"Bearer {api_key}"}
         params: dict[str, str] = {
-        "per_page": "100",
-        "enrollment_state": "active",
+            "per_page": "100",
+            "enrollment_state": "active",
         }
-    
+
         try:
             async with httpx.AsyncClient() as http_client:
                 response = await http_client.get(
@@ -241,14 +236,14 @@ class AssignmentReminders:
                 )
                 response.raise_for_status()
                 courses_data = response.json()
-    
+
             choices = []
-    
+
             for canvas_course in courses_data:
                 course_name = canvas_course.get("name") or canvas_course.get(
                     "course_code", "Unnamed Course"
                 )
-    
+
                 if current.lower() in course_name.lower():
                     choices.append(
                         app_commands.Choice(
@@ -256,25 +251,26 @@ class AssignmentReminders:
                             value=course_name,
                         )
                     )
-    
+
             return choices[:25]
-    
+
         except Exception as e:
             print(f"Course autocomplete error: {e}")
             return []
-    
+
+
 class AssignmentPriorityList:
-    '''
-    Retrieves, filters, and ranks upcoming assignments based on 
+    """
+    Retrieves, filters, and ranks upcoming assignments based on
     assignment point values and deadline urgency.
 
     The class provides a discord command that allows users to view prioritized assignments
     within a specified number of days with an optional course filter.
 
     Priority scores are calculated using weighted grade importantance and deadline urgency.
-    '''
-    GRADE_WEIGHT = 0.60
+    """
 
+    GRADE_WEIGHT = 0.60
 
     URGENCY_WEIGHT = 0.40
     POINTS_NORMALIZATION = 100
@@ -292,9 +288,11 @@ class AssignmentPriorityList:
         self.bot = bot
 
         self.bot.tree.command()(self.priority_list)
+
     # Command to create a priority list of what assignments to do first
-    @app_commands.describe(days="Number of days ahead to show assignments",
-                    course="Course name to filter assignments by",
+    @app_commands.describe(
+        days="Number of days ahead to show assignments",
+        course="Course name to filter assignments by",
     )
     async def priority_list(
         self,
@@ -316,7 +314,7 @@ class AssignmentPriorityList:
         """
 
         # CWE-20: Validate the user-supplied course input
-        # Ensure the course filter is a string and is not empty or whitespace-only 
+        # Ensure the course filter is a string and is not empty or whitespace-only
         if course is not None:
             if not isinstance(course, str) or not course.strip():
                 await interaction.followup.send(
@@ -336,13 +334,12 @@ class AssignmentPriorityList:
                 )
                 return
 
-
         await interaction.response.defer(ephemeral=True)
 
         # Retrieve the user's Canvas API key by using their Discord user ID
         user = self.bot.backend.get_user(interaction.user.id)
 
-        # If the user has not linked their Canvas account, notify them 
+        # If the user has not linked their Canvas account, notify them
         if not user:
             await interaction.followup.send(
                 "You haven't linked your Canvas account yet. "
@@ -358,9 +355,7 @@ class AssignmentPriorityList:
         courses_url = "https://canvas.ou.edu/api/v1/courses"
 
         # authenticate requests to canvas with the user's api key
-        headers = {
-            "Authorization": f"Bearer {api_key}"
-        }
+        headers = {"Authorization": f"Bearer {api_key}"}
 
         # request up to 100 active courses
         courses_params: dict[str, str | int] = {
@@ -401,7 +396,9 @@ class AssignmentPriorityList:
             # Use UTC to compare assignment deadlines
             now = datetime.now(timezone.utc)
 
-            prioritized_assignments = self.create_priority_list(events, days=days, course=course, now=now, course_names=course_names)
+            prioritized_assignments = self.create_priority_list(
+                events, days=days, course=course, now=now, course_names=course_names
+            )
 
             # if no assignments pass the filters, notify user and stop
             if not prioritized_assignments:
@@ -419,14 +416,13 @@ class AssignmentPriorityList:
                 )
             else:
                 heading = (
-                    f"**Assignment Priorities**\n"
-                    f"Evaluating the next {days} days.\n"
+                    f"**Assignment Priorities**\n" f"Evaluating the next {days} days.\n"
                 )
 
-            # start building the discord message    
+            # start building the discord message
             message_lines = [heading]
 
-            # format each assignment as a numbered entry 
+            # format each assignment as a numbered entry
             for index, assignment in enumerate(
                 prioritized_assignments,
                 start=1,
@@ -473,13 +469,9 @@ class AssignmentPriorityList:
                 allowed_mentions=discord.AllowedMentions.none(),
             )
 
-
         # Error handling
         except httpx.HTTPStatusError as e:
-            print(
-                f"Canvas API error: {e.response.status_code} "
-                f"{e.response.text}"
-            )
+            print(f"Canvas API error: {e.response.status_code} " f"{e.response.text}")
 
             await interaction.followup.send(
                 "Failed to retrieve assignments. "
@@ -512,9 +504,9 @@ class AssignmentPriorityList:
         course_names: dict[int, str] | None = None,
     ) -> list[PrioritizedAssignment]:
         """
-        Validate, filter, and rank canvas assignments. 
+        Validate, filter, and rank canvas assignments.
 
-        Assignments are filtered to include only those with valid, 
+        Assignments are filtered to include only those with valid,
         upcoming deadlines with the requested time range. An optional
         course name can be provided to filter the results further.
 
@@ -522,7 +514,7 @@ class AssignmentPriorityList:
         using a weighted combination of grade importance and deadline urgency.
         Results are sorted from highest to lowest priority with deadlines uses to break
         ties.
-    
+
         :param assignments: List of Canvas event dictionaries containing
                      assignment information.
         :type assignments: list[dict[str, object]]
@@ -554,9 +546,7 @@ class AssignmentPriorityList:
 
         # Ensure that the requested range is within permitted limits (No negative values or high values)
         if not 1 <= days <= self.MAX_DAYS:
-            raise ValueError(
-                f"days must be between 1 and {self.MAX_DAYS}."
-            )
+            raise ValueError(f"days must be between 1 and {self.MAX_DAYS}.")
 
         # Ensure that the current time is timezone aware to prevent
         # any errors when comparing dates with different timezone info
@@ -570,21 +560,20 @@ class AssignmentPriorityList:
         if not isinstance(assignments, list):
             raise ValueError("assignments must be a list.")
 
-            
         course_names = course_names or {}
 
         end_date = now + timedelta(days=days)
 
         prioritized_assignments: list[PrioritizedAssignment] = []
 
-        # CWE-20: Validate the external assignment data before processing it 
+        # CWE-20: Validate the external assignment data before processing it
         for event in assignments:
 
             # ensure each event is a dictionary before accessing its contents
             if not isinstance(event, dict):
                 continue
 
-            assignment = event.get("assignment")    
+            assignment = event.get("assignment")
 
             # ensure the assignment field contains a dictionary
             # ignore malformed events that do not match the expected structure
@@ -600,14 +589,12 @@ class AssignmentPriorityList:
             # attempt to convert due date into a datetime object
             # ignore dates that do not follow the expected format
             try:
-                due_date = datetime.fromisoformat(
-                    due_at.replace("Z", "+00:00")
-                )
+                due_date = datetime.fromisoformat(due_at.replace("Z", "+00:00"))
             except ValueError:
                 continue
 
             # ensure the due date includes timezone information
-            # this prevents and invalid comparisons between timezone-aware and 
+            # this prevents and invalid comparisons between timezone-aware and
             # non timezone-aware datetime objects
             if due_date.tzinfo is None or due_date.utcoffset() is None:
                 continue
@@ -648,14 +635,10 @@ class AssignmentPriorityList:
             points = max(float(points), 0.0)
 
             # Calculate grade importance.
-            grade_score = points / (
-                points + self.POINTS_NORMALIZATION
-            )
+            grade_score = points / (points + self.POINTS_NORMALIZATION)
 
             # Calculate deadline urgency.
-            hours_remaining = (
-                due_date - now
-            ).total_seconds() / 3600
+            hours_remaining = (due_date - now).total_seconds() / 3600
 
             days_remaining = max(hours_remaining / 24, 0)
 
@@ -663,8 +646,7 @@ class AssignmentPriorityList:
 
             # Calculate combined priority score.
             priority_score = 100 * (
-                self.GRADE_WEIGHT * grade_score
-                + self.URGENCY_WEIGHT * urgency_score
+                self.GRADE_WEIGHT * grade_score + self.URGENCY_WEIGHT * urgency_score
             )
 
             # Retrieve assignment information.
@@ -678,16 +660,18 @@ class AssignmentPriorityList:
             if not isinstance(assignment_url, str):
                 assignment_url = None
 
-            prioritized_assignments.append({
-                "name": name,
-                "course": course_name,
-                "due_date": due_date,
-                "url": assignment_url,
-                "points": points,
-                "grade_score": grade_score,
-                "urgency_score": urgency_score,
-                "priority_score": priority_score,
-            })
+            prioritized_assignments.append(
+                {
+                    "name": name,
+                    "course": course_name,
+                    "due_date": due_date,
+                    "url": assignment_url,
+                    "points": points,
+                    "grade_score": grade_score,
+                    "urgency_score": urgency_score,
+                    "priority_score": priority_score,
+                }
+            )
 
         # Highest priority first, earliest deadline breaks ties.
         prioritized_assignments.sort(
@@ -705,7 +689,7 @@ class AssignmentPriorityList:
     ) -> list[dict[str, object]]:
         """
         Validate the overall structure of Canvas upcoming events.
-        For CWE-20        
+        For CWE-20
 
         Ensures that the response is a list and does not exceed the
         maximum permitted number of events. Invalid entries and events
@@ -748,7 +732,6 @@ class AssignmentPriorityList:
 
         return validated_events
 
-
     def validate_courses_response(
         self,
         data: object,
@@ -773,7 +756,7 @@ class AssignmentPriorityList:
         :rtype: dict[int, str]
         """
 
-        # CWE-20: ensure the API response is a list before processing it 
+        # CWE-20: ensure the API response is a list before processing it
         if not isinstance(data, list):
             raise ValueError("Canvas courses response must be a list.")
 
@@ -801,7 +784,7 @@ class AssignmentPriorityList:
             course_code = course.get("course_code")
 
             # Ensure course names are valid, non-empty strings
-            # use the course code as a fall back when name is unavailable 
+            # use the course code as a fall back when name is unavailable
             if isinstance(name, str) and name.strip():
                 course_name = name.strip()
             elif isinstance(course_code, str) and course_code.strip():
@@ -815,8 +798,6 @@ class AssignmentPriorityList:
         return course_names
 
 
-    
-
 class SubmissionStatus:
     def __init__(self, bot: NudgeBot):
         self.bot = bot
@@ -826,10 +807,11 @@ class SubmissionStatus:
         command.autocomplete("course")(
             AssignmentReminders.assignments_course_autocomplete
         )
+
     @app_commands.describe(
-    days="Number of days before and after today to check",
-    course="Course name to filter assignments by",
-)
+        days="Number of days before and after today to check",
+        course="Course name to filter assignments by",
+    )
     async def submissions(
         self,
         interaction: discord.Interaction,
@@ -955,7 +937,9 @@ class SubmissionStatus:
                 )
                 return
 
-            message_lines = [f"**Submission status - {days} days before and after today**\n"]
+            message_lines = [
+                f"**Submission status - {days} days before and after today**\n"
+            ]
 
             for due_date, name, course_name, label, assignment_url in results:
                 timestamp = int(due_date.timestamp())
@@ -984,6 +968,7 @@ class SubmissionStatus:
                 "An unexpected error occurred while retrieving submissions.",
                 ephemeral=True,
             )
+
     def submission_status(self, assignment: Mapping[str, Any] | None) -> str:
         """
         Get the submission status of an assignment.

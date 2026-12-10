@@ -1,7 +1,15 @@
-#TODO: standard file header
+# TODO: standard file header
 
 from datetime import datetime
-from pony.orm import Database, Required, Optional, PrimaryKey, Set, db_session, set_sql_debug
+from pony.orm import (
+    Database,
+    Required,
+    Optional,
+    PrimaryKey,
+    Set,
+    db_session,
+    set_sql_debug,
+)
 
 db = Database()
 
@@ -27,7 +35,7 @@ class User(db.Entity):
     access_token = Required(str, unique=True, max_len=72)
     # role (TODO: find some way to make this an enum or something), one of 'professor' 'student' or 'ta'
     role = Optional(str, max_len=20)
-    
+
     # entity relationships (PonyORM requires all relationships to be bi-directionally defined)
     channels = Set("DiscordChannel")
 
@@ -35,7 +43,7 @@ class User(db.Entity):
     reminders = Set("Reminder")
     announcements = Set("Announcement")
 
-    updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
+    updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
 
     def __init__(self, discord_id: int, access_token: str, **kwargs):
         """User model for keeping track of Discord and Canvas IDs
@@ -45,7 +53,7 @@ class User(db.Entity):
         :param access_token: Canvas access token of the user
         :type access_token: str
         """
-        #TODO: re-add encryption
+        # TODO: re-add encryption
         super().__init__(discord_id=discord_id, access_token=access_token, **kwargs)
 
 
@@ -64,10 +72,12 @@ class CanvasCourse(db.Entity):
     assignments = Set("Assignment")
     announcements = Set("Announcement")
 
-    updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
+    updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
 
-    def __init__(self, course_id: int, name: str, code: str, term: int | None = None, **kwargs):
-        """Canvas course model for caching Canvas "Course" API objects. See 
+    def __init__(
+        self, course_id: int, name: str, code: str, term: int | None = None, **kwargs
+    ):
+        """Canvas course model for caching Canvas "Course" API objects. See
             https://developerdocs.instructure.com/services/canvas/resources/courses
 
         :param course_id: ID of the course, from Canvas
@@ -89,7 +99,7 @@ class DiscordGuild(db.Entity):
     # entity relationships (no need to have users directly related to guilds, as channels are)
     channels = Set("DiscordChannel")
 
-    updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
+    updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
 
     def __init__(self, guild_id: int, **kwargs):
         """Model representing a discord guild, or 'server'.
@@ -105,13 +115,13 @@ class DiscordChannel(db.Entity):
     channel_id = PrimaryKey(int, size=64)
     # guild the channel is in
     guild_id = Required(DiscordGuild)
-    #TODO: do we want to store any other data? perhaps some human-readable stuff for confirmation messages?
+    # TODO: do we want to store any other data? perhaps some human-readable stuff for confirmation messages?
 
     # entity relationships
     users = Set(User)
     announcements = Set("Announcement")
 
-    updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
+    updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
 
     def __init__(self, channel_id: int, guild_id: int, **kwargs):
         """Model representing a Discord text channel.
@@ -144,9 +154,17 @@ class Assignment(db.Entity):
     # entity relationships
     reminders = Set("Reminder")
 
-    updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
+    updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
 
-    def __init__(self, assignment_id: int, course_id: int, title: str, due_at: datetime, last_modified: datetime, **kwargs):
+    def __init__(
+        self,
+        assignment_id: int,
+        course_id: int,
+        title: str,
+        due_at: datetime,
+        last_modified: datetime,
+        **kwargs
+    ):
         """Model for caching Canvas Assignment API objects.
 
         :param assignment_id: ID of the assignment, from Canvas
@@ -160,7 +178,14 @@ class Assignment(db.Entity):
         :param last_modified: When the assignment was last updated, from Canvas
         :type last_modified: datetime
         """
-        super().__init__(assignment_id=assignment_id, course_id=course_id, title=title, due_at=due_at, last_modified=last_modified, **kwargs)
+        super().__init__(
+            assignment_id=assignment_id,
+            course_id=course_id,
+            title=title,
+            due_at=due_at,
+            last_modified=last_modified,
+            **kwargs
+        )
 
 
 class Reminder(db.Entity):
@@ -177,9 +202,11 @@ class Reminder(db.Entity):
     # when the reminder was sent (or NULL if it was not sent)
     sent_at = Optional(datetime)
 
-    updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
+    updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
 
-    def __init__(self, discord_id: int, assignment_id: int, remind_at: datetime, **kwargs):
+    def __init__(
+        self, discord_id: int, assignment_id: int, remind_at: datetime, **kwargs
+    ):
         """Reminder model to keep track of when reminders are due, and which have already been sent.
 
         :param discord_id: Discord snowflake of the user the reminder is for.
@@ -189,7 +216,12 @@ class Reminder(db.Entity):
         :param remind_at: When to send the reminder, in absolute time.
         :type remind_at: datetime
         """
-        super().__init__(discord_id=discord_id, assignment_id=assignment_id, remind_at=remind_at, **kwargs)
+        super().__init__(
+            discord_id=discord_id,
+            assignment_id=assignment_id,
+            remind_at=remind_at,
+            **kwargs
+        )
 
 
 class Announcement(db.Entity):
@@ -206,9 +238,16 @@ class Announcement(db.Entity):
     # when the canvas course page was last checked for new announcements
     last_checked = Optional(datetime)
 
-    updated_at = Required(datetime, sql_default='CURRENT_TIMESTAMP')
+    updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
 
-    def __init__(self, discord_id: int, course_id: int, channel_id: int, ping: bool = True, **kwargs):
+    def __init__(
+        self,
+        discord_id: int,
+        course_id: int,
+        channel_id: int,
+        ping: bool = True,
+        **kwargs
+    ):
         """Model to keep track of Discord channels to send announcements for Courses in.
 
         :param discord_id: Discord snowflake of the user who set the announcements up.
@@ -220,4 +259,10 @@ class Announcement(db.Entity):
         :param ping: Whether to @everyone when sending an announcement, defaults to True
         :type ping: bool, optional
         """
-        super().__init__(discord_id=discord_id, course_id=course_id, channel_id=channel_id, ping=ping, **kwargs)
+        super().__init__(
+            discord_id=discord_id,
+            course_id=course_id,
+            channel_id=channel_id,
+            ping=ping,
+            **kwargs
+        )

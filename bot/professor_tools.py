@@ -9,7 +9,6 @@ from pony.orm import db_session
 
 import httpx
 
-
 if TYPE_CHECKING:
     from bot.bot import NudgeBot
 
@@ -31,7 +30,7 @@ class CanvasAnnouncements:
     @app_commands.describe(
         course_id="Canvas course ID to pull announcements from",
         channel="Discord channel to send announcements in (defaults to current channel)",
-        ping="Whether to @everyone for announcements or not."
+        ping="Whether to @everyone for announcements or not.",
     )
     async def setup_announcements(
         self,
@@ -42,83 +41,117 @@ class CanvasAnnouncements:
     ) -> bool:
         """
         Configure Canvas announcement notifications.
-    
+
         The bot will periodically poll Canvas for new announcements and send them in the configured channels.
-        Must be a professor to configure the announcements. Returns a boolean for easier unit testing, since 
+        Must be a professor to configure the announcements. Returns a boolean for easier unit testing, since
         we are on the unit testing section of the course.
-    
+
         :param course_id: Canvas ID of the canvas course to track announcements from.
         :type course_id: int
         :param channel: Channel to send announcements in. Can be the same channel the command is run, or specify a different channel.
         :type channel: discord.TextChannel
         :param ping: whether to @everyone when sending the announcement message.
         :type ping: bool
-        :rtype: bool        
+        :rtype: bool
         """
 
         with db_session:
             if interaction.guild is None:
-                await interaction.response.send_message("Not in server! Cannot set up announcements!", ephemeral=True)
+                await interaction.response.send_message(
+                    "Not in server! Cannot set up announcements!", ephemeral=True
+                )
                 return False
-        
+
             # check that the channel exists
             if channel.id not in [c.id for c in interaction.guild.channels]:
-                await interaction.response.send_message("Channel does not exist! Cannont set up announcements!", ephemeral=True)
+                await interaction.response.send_message(
+                    "Channel does not exist! Cannont set up announcements!",
+                    ephemeral=True,
+                )
                 return False
-        
+
             # I don't think this can actually happen, but for the unit tests, included here.
             if self.bot is None:
                 return False
-        
+
             # check that the bot has permissions for the channel
             if self.bot.user is None:
                 return False
-            
+
             member = channel.guild.get_member(self.bot.user.id)
             if member is None:
-                await interaction.response.send_message("Discord bot is not in channel! Cannot set up announcements!", ephemeral=True)
+                await interaction.response.send_message(
+                    "Discord bot is not in channel! Cannot set up announcements!",
+                    ephemeral=True,
+                )
                 return False
-        
-            if not channel.permissions_for(member).send_messages: # if we can't send messages in the channel
-                await interaction.response.send_message("Discord bot does not have permissions for that channel!", ephemeral=True)
+
+            if not channel.permissions_for(
+                member
+            ).send_messages:  # if we can't send messages in the channel
+                await interaction.response.send_message(
+                    "Discord bot does not have permissions for that channel!",
+                    ephemeral=True,
+                )
                 return False
-        
+
             # find user by their discord ID
             if interaction.user is None:
-                return False # for the unit test, not something we actually need to check
+                return (
+                    False  # for the unit test, not something we actually need to check
+                )
 
             user = self.bot.backend.get_user(interaction.user.id)
-        
+
             if user is None:
-                await interaction.response.send_message("You don't have your canvas credentials linked! Please use /link and try again!", ephemeral=True)
+                await interaction.response.send_message(
+                    "You don't have your canvas credentials linked! Please use /link and try again!",
+                    ephemeral=True,
+                )
                 return False
-        
+
             # check that the user is actually in the course
             courses = self.bot.backend.get_courses_by_user(user.discord_id)
 
             # check that they are in the course
             course = self.bot.backend.get_canvas_course(course_id=course_id)
-            
+
             if course is None:
-                await interaction.response.send_message(f"Course with course ID: {course_id} does not exist!", ephemeral=True)
+                await interaction.response.send_message(
+                    f"Course with course ID: {course_id} does not exist!",
+                    ephemeral=True,
+                )
                 return False
             elif course not in courses:
-                #TODO: "course_id" might be too vauge a number to send, replace with like "course_name" or something that we grab from canvasapi
-                await interaction.response.send_message(f"You must be enrolled in the course to set up announcements! Not enrolled in course: {course_id}", ephemeral=True)
+                # TODO: "course_id" might be too vauge a number to send, replace with like "course_name" or something that we grab from canvasapi
+                await interaction.response.send_message(
+                    f"You must be enrolled in the course to set up announcements! Not enrolled in course: {course_id}",
+                    ephemeral=True,
+                )
                 return False
 
             # they are in this course, check if they are a professor
             if user.role != "professor":
-                await interaction.response.send_message(f"You must be a professor to set up announcement tracking! You are not a professor for course: {course_id}", ephemeral=True)
+                await interaction.response.send_message(
+                    f"You must be a professor to set up announcement tracking! You are not a professor for course: {course_id}",
+                    ephemeral=True,
+                )
                 return False
 
             # make an entry in the table for poll_for_announcement() to grab
-            self.bot.backend.update_announcement(user.discord_id, course_id, channel.id, None, ping)
-        
-            await interaction.response.send_message(f"Announcements successfully set up for course: {course_id} in channel: {channel.name}!", ephemeral=True)
+            self.bot.backend.update_announcement(
+                user.discord_id, course_id, channel.id, None, ping
+            )
+
+            await interaction.response.send_message(
+                f"Announcements successfully set up for course: {course_id} in channel: {channel.name}!",
+                ephemeral=True,
+            )
             return True
-    
-    async def course_autocomplete(self, interaction: discord.Interaction, current: str) -> List[app_commands.Choice[int]]:
+
+    async def course_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> List[app_commands.Choice[int]]:
         """Autocomplete options for the /setup_announcements command.
 
         :param interaction: The interaction being passed to the command.
@@ -134,17 +167,19 @@ class CanvasAnnouncements:
         # grab the courses the user is in
         courses = self.bot.backend.get_courses_by_user(interaction.user.id)
 
-        #TODO: do some kind of sorting? filter by what the user has currently typed?
+        # TODO: do some kind of sorting? filter by what the user has currently typed?
 
         # list them as options
         for course in courses:
-            choices.append(app_commands.Choice(name=course.name, value=course.course_id))
-        
+            choices.append(
+                app_commands.Choice(name=course.name, value=course.course_id)
+            )
+
         return choices
 
     @app_commands.describe(
         course_id="Canvas course ID to turn off announcements for",
-        channel="Discord channel to turn off announcements in"
+        channel="Discord channel to turn off announcements in",
     )
     async def remove_announcements(
         self,
@@ -154,10 +189,10 @@ class CanvasAnnouncements:
     ) -> bool:
         """
         Remove Canvas announcement notifications.
-    
+
         The bot will periodically poll Canvas for new announcements and send them in the configured channels.
         Must be a professor to turn announcements off.
-    
+
         :param course_id: Canvas ID of the course announcements are currently configured for.
         :type course_id: int
         :param channel: Channel that announcements are currently set up in.
@@ -170,18 +205,25 @@ class CanvasAnnouncements:
             announcement = self.bot.backend.get_announcement(course_id, channel.id)
 
             if announcement is None:
-                await interaction.response.send_message("Announcements are not configured for that course and channel!", ephemeral=True)
+                await interaction.response.send_message(
+                    "Announcements are not configured for that course and channel!",
+                    ephemeral=True,
+                )
                 return False
 
             else:
                 self.bot.backend.delete_announcement(course_id, channel.id)
-                await interaction.response.send_message(f"Announcements will no longer be sent for course: {course_id} and channel: {channel.name}", ephemeral=True)
+                await interaction.response.send_message(
+                    f"Announcements will no longer be sent for course: {course_id} and channel: {channel.name}",
+                    ephemeral=True,
+                )
                 return True
-            
+
         return False
 
-    
-    async def remove_autocomplete(self, interaction: discord.Interaction, current: str) -> List[app_commands.Choice[int]]:
+    async def remove_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> List[app_commands.Choice[int]]:
         """Autocomplete options for the /setup_announcements command.
 
         :param interaction: The interaction being passed to the command.
@@ -197,21 +239,26 @@ class CanvasAnnouncements:
         # grab the courses the user is in
         courses = self.bot.backend.get_courses_by_user(interaction.user.id)
 
-        #TODO: do some kind of sorting? filter by what the user has currently typed?
+        # TODO: do some kind of sorting? filter by what the user has currently typed?
 
         # list them as options
         for course in courses:
-            choices.append(app_commands.Choice(name=course.name, value=course.course_id))
-        
+            choices.append(
+                app_commands.Choice(name=course.name, value=course.course_id)
+            )
+
         return choices
 
 
 def now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
-'''
+
+"""
 Discord functionality
-'''
+"""
+
+
 class PollView(discord.ui.View):
     def __init__(self, poll: Poll) -> None:
         # the poll closes on its own timer, so the view never times out
@@ -235,24 +282,26 @@ class PollView(discord.ui.View):
 
 
 MAX_MINUTES = 120
+
+
 class PollToCanvasGrade:
     def __init__(self, bot):
         self.bot = bot
 
-    '''
+    """
     Poll functionality 
-    '''
-    
+    """
+
     @classmethod
     def create(
-            cls,
-            question: str,
-            minutes: float,
-            points: float,
-            course_id: str,
-            assignment_id: str,
-            now: datetime | None = None,
-        ) -> "Poll":
+        cls,
+        question: str,
+        minutes: float,
+        points: float,
+        course_id: str,
+        assignment_id: str,
+        now: datetime | None = None,
+    ) -> "Poll":
         """
         Start a poll that closes after the given number of minutes.
 
@@ -280,7 +329,7 @@ class PollToCanvasGrade:
             assignment_id=assignment_id.strip(),
             closes_at=start + timedelta(minutes=minutes),
         )
-    
+
     # "now" can be passed in so the tests don't have to actually wait
     def is_closed(self, now: datetime | None = None) -> bool:
         return (now or now_utc()) >= self.closes_at
@@ -309,11 +358,17 @@ class PollToCanvasGrade:
             "responders": list(self.responders),
         }
 
-    '''
+    """
     Canvas API functionality
-    '''
-    async def post_grade(self,
-        api_key: str, course_id: str, assignment_id: str, student_id: Any, points: float
+    """
+
+    async def post_grade(
+        self,
+        api_key: str,
+        course_id: str,
+        assignment_id: str,
+        student_id: Any,
+        points: float,
     ) -> None:
         """
         Set a student's grade on a Canvas assignment.
@@ -334,7 +389,6 @@ class PollToCanvasGrade:
             response = await http_client.put(url, headers=headers, data=data)
             response.raise_for_status()
 
-
     async def get_canvas_user_id(self, api_key: str) -> int:
         """
         Get the Canvas user ID that owns an API key.
@@ -349,9 +403,10 @@ class PollToCanvasGrade:
             response.raise_for_status()
             return int(response.json()["id"])
 
-    '''
+    """
     Grading functionality
-    '''
+    """
+
     def check_poll(self, poll: Mapping[str, Any], canvas_assignment_id: Any) -> None:
         """
         Make sure a poll is ready to be graded.
@@ -362,7 +417,10 @@ class PollToCanvasGrade:
         if not poll.get("closed"):
             raise ValueError("Poll is still open")
 
-        if not isinstance(canvas_assignment_id, str) or not canvas_assignment_id.strip():
+        if (
+            not isinstance(canvas_assignment_id, str)
+            or not canvas_assignment_id.strip()
+        ):
             raise ValueError("Missing or invalid Canvas assignment ID")
 
         points = poll.get("points")
@@ -371,9 +429,8 @@ class PollToCanvasGrade:
         if points <= 0:
             raise ValueError("Points must be greater than 0")
 
-
-    def split_responders(self, 
-        poll: Mapping[str, Any], links: Mapping[Any, Any]
+    def split_responders(
+        self, poll: Mapping[str, Any], links: Mapping[Any, Any]
     ) -> tuple[list[tuple[Any, Any]], list[Any]]:
         """
         Split responders into (discord_id, canvas_id) pairs and unlinked users.
@@ -396,7 +453,6 @@ class PollToCanvasGrade:
                 skipped.append(discord_id)
 
         return linked, skipped
-
 
     def award_poll_points(
         self,
@@ -422,7 +478,6 @@ class PollToCanvasGrade:
             canvas.post_grade(student_id, canvas_assignment_id, poll["points"])
 
         return skipped
-
 
     async def award_poll_points_async(
         self,
@@ -453,7 +508,6 @@ class PollToCanvasGrade:
 
         return {"awarded": awarded, "skipped": skipped, "failed": failed}
 
-
     async def get_links(
         self,
         discord_ids: list[Any],
@@ -478,13 +532,13 @@ class PollToCanvasGrade:
                 print(f"Couldn't look up Canvas user for {discord_id}: {e}")
 
         return links
-    
 
     def setup_poll(self) -> None:
         """Add the /poll command to the bot."""
 
         @self.bot.tree.command(
-            name="poll", description="Start a timed poll that gives participants Canvas points"
+            name="poll",
+            description="Start a timed poll that gives participants Canvas points",
         )
         @app_commands.describe(
             question="The question to ask",
@@ -518,7 +572,9 @@ class PollToCanvasGrade:
                 return
 
             try:
-                new_poll = Poll.create(question, minutes, points, course_id, assignment_id)
+                new_poll = Poll.create(
+                    question, minutes, points, course_id, assignment_id
+                )
             except ValueError as e:
                 await interaction.response.send_message(str(e), ephemeral=True)
                 return
@@ -538,7 +594,6 @@ class PollToCanvasGrade:
 
             await self.close_poll(channel, poll_message.id, view, new_poll, api_key)
 
-
     async def close_poll(
         self, channel: Any, message_id: int, view: PollView, poll: Poll, api_key: str
     ) -> None:
@@ -554,12 +609,18 @@ class PollToCanvasGrade:
         except discord.HTTPException:
             pass  # the button staying clickable isn't a big deal, it says "closed" anyway
 
-        links = await get_links(poll.responders, client.db.get_api_key, get_canvas_user_id)
+        links = await get_links(
+            poll.responders, client.db.get_api_key, get_canvas_user_id
+        )
 
         async def post(student_id: Any, assignment_id: str, points: float) -> None:
-            await self.post_grade(api_key, poll.course_id, assignment_id, student_id, points)
+            await self.post_grade(
+                api_key, poll.course_id, assignment_id, student_id, points
+            )
 
-        result = await self.award_poll_points_async(poll.to_dict(), poll.assignment_id, links, post)
+        result = await self.award_poll_points_async(
+            poll.to_dict(), poll.assignment_id, links, post
+        )
 
         lines = [
             f"**Poll closed:** {poll.question}",
@@ -574,4 +635,6 @@ class PollToCanvasGrade:
             lines.append(f"Canvas error, add these manually: {mentions}")
 
         # list people without pinging them
-        await channel.send("\n".join(lines), allowed_mentions=discord.AllowedMentions.none())
+        await channel.send(
+            "\n".join(lines), allowed_mentions=discord.AllowedMentions.none()
+        )

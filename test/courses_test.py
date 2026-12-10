@@ -5,6 +5,7 @@ import httpx
 
 from bot.bot import courses, client
 
+
 class TestCourses(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
@@ -15,7 +16,7 @@ class TestCourses(unittest.IsolatedAsyncioTestCase):
         # Mock Discord's asynchronous interaction methods
         self.interaction.response.defer = AsyncMock()
         self.interaction.followup.send = AsyncMock()
-        
+
         self.fake_courses = [
             MagicMock(name="CS 3203", code="CS3203"),
             MagicMock(name="CS 3613", code="CS3613"),
@@ -33,18 +34,10 @@ class TestCourses(unittest.IsolatedAsyncioTestCase):
         mock_response.json.return_value = course_data
 
         if api_error is not None:
-            request = httpx.Request(
-                "GET", "https://canvas.ou.edu/api/v1/courses"
-            )
-            response = httpx.Response(
-                api_error, request=request
-            )
-            mock_response.raise_for_status.side_effect = (
-                httpx.HTTPStatusError(
-                    "Canvas API error",
-                    request=request,
-                    response=response
-                )
+            request = httpx.Request("GET", "https://canvas.ou.edu/api/v1/courses")
+            response = httpx.Response(api_error, request=request)
+            mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+                "Canvas API error", request=request, response=response
             )
 
         # Mock the HTTP client
@@ -52,19 +45,12 @@ class TestCourses(unittest.IsolatedAsyncioTestCase):
         mock_http.get.return_value = mock_response
 
         mock_context = MagicMock()
-        mock_context.__aenter__ = AsyncMock(
-            return_value=mock_http
-        )
-        mock_context.__aexit__ = AsyncMock(
-            return_value=None
-        )
+        mock_context.__aenter__ = AsyncMock(return_value=mock_http)
+        mock_context.__aexit__ = AsyncMock(return_value=None)
 
         # Run the actual /courses command
-        with patch.object(
-            client, "db", self.mock_db, create=True
-        ), patch(
-            "bot.bot.httpx.AsyncClient",
-            return_value=mock_context
+        with patch.object(client, "db", self.mock_db, create=True), patch(
+            "bot.bot.httpx.AsyncClient", return_value=mock_context
         ):
             await courses.callback(self.interaction)
 
@@ -92,8 +78,7 @@ class TestCourses(unittest.IsolatedAsyncioTestCase):
         await courses.callback(self.interaction)
 
         self.interaction.followup.send.assert_called_once_with(
-            "No active courses found.",
-            ephemeral=True
+            "No active courses found.", ephemeral=True
         )
 
     # Test 3: User has not linked Canvas
@@ -103,8 +88,7 @@ class TestCourses(unittest.IsolatedAsyncioTestCase):
         await courses.callback(self.interaction)
 
         self.interaction.followup.send.assert_called_once_with(
-            "No active courses found.",
-            ephemeral=True
+            "No active courses found.", ephemeral=True
         )
 
     # Test 4: Canvas API returns an error
@@ -121,7 +105,6 @@ class TestCourses(unittest.IsolatedAsyncioTestCase):
             delattr(client, "backend")
         else:
             client.backend = self.original_backend
-
 
 
 if __name__ == "__main__":

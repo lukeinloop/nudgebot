@@ -45,7 +45,9 @@ class TestPollToCanvasGrade(unittest.TestCase):
 
     def test_unlinked_responder_skipped_and_reported(self):
         poll = {"closed": True, "points": 2, "responders": ["disc1", "disc9"]}
-        skipped = PollToCanvasGrade.award_poll_points(poll, "A1", self.links, self.canvas)
+        skipped = PollToCanvasGrade.award_poll_points(
+            poll, "A1", self.links, self.canvas
+        )
         self.assertEqual(self.canvas.grades, {"canvas1": 2})
         self.assertEqual(skipped, ["disc9"])
 
@@ -71,7 +73,9 @@ class TestAwardPollPointsAsync(unittest.IsolatedAsyncioTestCase):
 
     async def test_awards_all_linked_responders(self):
         poll = {"closed": True, "points": 2, "responders": ["disc1", "disc2"]}
-        result = await PollToCanvasGrade.award_poll_points_async(poll, "A1", self.links, self.post_grade)
+        result = await PollToCanvasGrade.award_poll_points_async(
+            poll, "A1", self.links, self.post_grade
+        )
         self.assertEqual(result["awarded"], ["disc1", "disc2"])
         self.post_grade.assert_any_await("canvas1", "A1", 2)
         self.post_grade.assert_any_await("canvas2", "A1", 2)
@@ -80,13 +84,17 @@ class TestAwardPollPointsAsync(unittest.IsolatedAsyncioTestCase):
         # first call fails, second works
         self.post_grade.side_effect = [Exception("Canvas error"), None]
         poll = {"closed": True, "points": 2, "responders": ["disc1", "disc2"]}
-        result = await PollToCanvasGrade.award_poll_points_async(poll, "A1", self.links, self.post_grade)
+        result = await PollToCanvasGrade.award_poll_points_async(
+            poll, "A1", self.links, self.post_grade
+        )
         self.assertEqual(result["failed"], ["disc1"])
         self.assertEqual(result["awarded"], ["disc2"])
 
     async def test_unlinked_and_duplicate(self):
         poll = {"closed": True, "points": 1, "responders": ["disc1", "disc1", "disc9"]}
-        result = await PollToCanvasGrade.award_poll_points_async(poll, "A1", self.links, self.post_grade)
+        result = await PollToCanvasGrade.award_poll_points_async(
+            poll, "A1", self.links, self.post_grade
+        )
         self.assertEqual(result["awarded"], ["disc1"])
         self.assertEqual(result["skipped"], ["disc9"])
         self.assertEqual(self.post_grade.await_count, 1)
@@ -99,7 +107,9 @@ class TestAwardPollPointsAsync(unittest.IsolatedAsyncioTestCase):
         ]
         for poll, assignment_id in bad_polls:
             with self.assertRaises(ValueError):
-                await PollToCanvasGrade.award_poll_points_async(poll, assignment_id, self.links, self.post_grade)
+                await PollToCanvasGrade.award_poll_points_async(
+                    poll, assignment_id, self.links, self.post_grade
+                )
         self.post_grade.assert_not_awaited()
 
 
@@ -116,7 +126,9 @@ class TestGetLinks(unittest.IsolatedAsyncioTestCase):
                 raise Exception("invalid token")
             return canvas_ids[token]
 
-        links = await PollToCanvasGrade.get_links([1, 2, 3], get_api_key, get_canvas_user_id)
+        links = await PollToCanvasGrade.get_links(
+            [1, 2, 3], get_api_key, get_canvas_user_id
+        )
         self.assertEqual(links, {1: 111})
 
 

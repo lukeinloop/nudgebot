@@ -28,8 +28,10 @@ DEBUG = False
 class TestSetupAnnouncements(unittest.TestCase):
     def setUp(self):
         super().setUp()
-        
-        self.intents = discord.Intents(guilds=True, messages=True, members=True, message_content=True)
+
+        self.intents = discord.Intents(
+            guilds=True, messages=True, members=True, message_content=True
+        )
         self.bot = NudgeBot(intents=self.intents)
 
         # this is inelegant and not great but I tried other ways and they didn't work -Daniel
@@ -39,7 +41,7 @@ class TestSetupAnnouncements(unittest.TestCase):
         self.bot.user.name = "NudgeBot"  # type: ignore
 
         self.announcements = CanvasAnnouncements(self.bot)
-        
+
         self.backend = BackendConnection(db)
         self.bot.backend = self.backend
 
@@ -91,9 +93,13 @@ class TestSetupAnnouncements(unittest.TestCase):
             user.name = f"Test User {count}"
 
             if count == 1:
-                self.fake_canvas_ids[id] = self.fake_canvas_id_init + random.randint(10, 1000)
+                self.fake_canvas_ids[id] = self.fake_canvas_id_init + random.randint(
+                    10, 1000
+                )
             else:
-                self.fake_canvas_ids[id] = list(self.fake_canvas_ids.values())[count - 2] + random.randint(10, 1000)
+                self.fake_canvas_ids[id] = list(self.fake_canvas_ids.values())[
+                    count - 2
+                ] + random.randint(10, 1000)
 
         # add the bot as a user as well, so it gets added to the Guild / channels
         self.fake_discord_users[self.bot.user.id] = self.bot.user  # type: ignore
@@ -111,6 +117,7 @@ class TestSetupAnnouncements(unittest.TestCase):
             return self.fake_discord_users[user_id]
 
         self.permissions = discord.Permissions(send_messages=True)
+
         def permissions_for(member: discord.Member) -> discord.Permissions:
             return self.permissions
 
@@ -164,7 +171,12 @@ class TestSetupAnnouncements(unittest.TestCase):
             else:
                 role = "ta"
 
-            user = self.backend.update_user(fake_discord_user.id, self.fake_access_tokens[id], self.fake_canvas_ids[id], role=role)
+            user = self.backend.update_user(
+                fake_discord_user.id,
+                self.fake_access_tokens[id],
+                self.fake_canvas_ids[id],
+                role=role,
+            )
 
             self.fake_users.append(user)
 
@@ -199,8 +211,8 @@ class TestSetupAnnouncements(unittest.TestCase):
         count = 0
         for course in self.fake_courses:
             ret = self.backend.update_canvas_course(
-                    course["course_id"], course["name"], course["code"], course["term"]
-                )
+                course["course_id"], course["name"], course["code"], course["term"]
+            )
 
             # add fake user to the course
             for id, fake_discord_user in self.fake_discord_users.items():
@@ -216,7 +228,7 @@ class TestSetupAnnouncements(unittest.TestCase):
                     continue
 
                 user = self.backend.get_user(discord_id=self.fake_discord_users[id].id)
-                
+
                 self.backend.update_enrollment(user.discord_id, ret.course_id)
 
             if ret is not None:
@@ -224,7 +236,6 @@ class TestSetupAnnouncements(unittest.TestCase):
         if DEBUG:
             print(f"Added {count} fake courses to database!")
 
-    
     def tearDown(self) -> None:
         super().tearDown()
 
@@ -491,7 +502,7 @@ class TestSetupAnnouncements(unittest.TestCase):
 
     # client is None (perhaps after disconnected? idk how the function would be called irl with client being None)
     def test_clientIsNone(self):
-        self.announcements.bot = None # type: ignore
+        self.announcements.bot = None  # type: ignore
 
         ret = asyncio.run(
             self.announcements.setup_announcements(
@@ -504,6 +515,7 @@ class TestSetupAnnouncements(unittest.TestCase):
 
         # we expect it to fail
         self.assertFalse(ret)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,7 +20,9 @@ class TestSubmissionStatus(unittest.TestCase):
 
     def test_valid_not_submitted(self):
         assignment = {"due": self.deadline, "submitted_at": None}
-        self.assertEqual(SubmissionStatus.submission_status(assignment), "not_submitted")
+        self.assertEqual(
+            SubmissionStatus.submission_status(assignment), "not_submitted"
+        )
 
     def test_invalid_null_assignment(self):
         with self.assertRaises(ValueError):
@@ -53,9 +55,7 @@ class TestSubmissionsCommand(unittest.IsolatedAsyncioTestCase):
 
         # Mock database with a linked Canvas account
         self.mock_db = MagicMock()
-        self.mock_db.get_api_key = AsyncMock(
-            return_value="fake_canvas_token"
-        )
+        self.mock_db.get_api_key = AsyncMock(return_value="fake_canvas_token")
 
         # Reference times, relative to now so the tests never expire
         self.now = datetime.now(timezone.utc)
@@ -65,7 +65,7 @@ class TestSubmissionsCommand(unittest.IsolatedAsyncioTestCase):
         # Fake Canvas courses
         self.fake_courses = [
             {"id": 101, "name": "Software Engineering"},
-            {"id": 102, "name": "Digital Design"}
+            {"id": 102, "name": "Digital Design"},
         ]
 
     def make_assignment(self, name, due_at, submitted_at=None):
@@ -77,11 +77,9 @@ class TestSubmissionsCommand(unittest.IsolatedAsyncioTestCase):
             "html_url": "https://canvas.ou.edu/test",
             "submission": {
                 "submitted_at": (
-                    submitted_at.isoformat()
-                    if submitted_at is not None
-                    else None
+                    submitted_at.isoformat() if submitted_at is not None else None
                 )
-            }
+            },
         }
 
     async def run_submissions(
@@ -92,18 +90,10 @@ class TestSubmissionsCommand(unittest.IsolatedAsyncioTestCase):
         mock_courses_response.json.return_value = self.fake_courses
 
         if api_error is not None:
-            request = httpx.Request(
-                "GET", "https://canvas.ou.edu/api/v1/courses"
-            )
-            response = httpx.Response(
-                api_error, request=request
-            )
-            mock_courses_response.raise_for_status.side_effect = (
-                httpx.HTTPStatusError(
-                    "Canvas API error",
-                    request=request,
-                    response=response
-                )
+            request = httpx.Request("GET", "https://canvas.ou.edu/api/v1/courses")
+            response = httpx.Response(api_error, request=request)
+            mock_courses_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+                "Canvas API error", request=request, response=response
             )
 
         # Mock one assignments response for each course that is fetched
@@ -115,31 +105,19 @@ class TestSubmissionsCommand(unittest.IsolatedAsyncioTestCase):
 
         # Mock HTTP client
         mock_http = AsyncMock()
-        mock_http.get.side_effect = [
-            mock_courses_response,
-            *mock_assignments_responses
-        ]
+        mock_http.get.side_effect = [mock_courses_response, *mock_assignments_responses]
 
         # Mock async context manager
         mock_http_context = MagicMock()
-        mock_http_context.__aenter__ = AsyncMock(
-            return_value=mock_http
-        )
-        mock_http_context.__aexit__ = AsyncMock(
-            return_value=None
-        )
+        mock_http_context.__aenter__ = AsyncMock(return_value=mock_http)
+        mock_http_context.__aexit__ = AsyncMock(return_value=None)
 
         # Run the actual submissions command
-        with patch.object(
-            client, "db", self.mock_db, create=True
-        ), patch(
-            "bot.bot.httpx.AsyncClient",
-            return_value=mock_http_context
+        with patch.object(client, "db", self.mock_db, create=True), patch(
+            "bot.bot.httpx.AsyncClient", return_value=mock_http_context
         ):
             await SubmissionStatus.submissions.callback(
-                self.interaction,
-                days=days,
-                course=course
+                self.interaction, days=days, course=course
             )
 
         return mock_http
@@ -152,16 +130,16 @@ class TestSubmissionsCommand(unittest.IsolatedAsyncioTestCase):
                     self.make_assignment(
                         "Homework 1",
                         self.tomorrow,
-                        submitted_at=self.now - timedelta(hours=2)
+                        submitted_at=self.now - timedelta(hours=2),
                     ),
                     self.make_assignment(
                         "Homework 2",
                         self.now - timedelta(days=2),
-                        submitted_at=self.yesterday
+                        submitted_at=self.yesterday,
                     ),
-                    self.make_assignment("Homework 3", self.yesterday)
+                    self.make_assignment("Homework 3", self.yesterday),
                 ],
-                [self.make_assignment("Project 1", self.tomorrow)]
+                [self.make_assignment("Project 1", self.tomorrow)],
             ]
         )
 
@@ -170,9 +148,7 @@ class TestSubmissionsCommand(unittest.IsolatedAsyncioTestCase):
 
         # Verify assignment names and courses are displayed
         self.interaction.followup.send.assert_awaited_once()
-        message = (
-            self.interaction.followup.send.await_args.args[0]
-        )
+        message = self.interaction.followup.send.await_args.args[0]
 
         self.assertIn("Homework 1", message)
         self.assertIn("Homework 2", message)
@@ -186,28 +162,24 @@ class TestSubmissionsCommand(unittest.IsolatedAsyncioTestCase):
             "Homework 1": "Submitted",
             "Homework 2": "Submitted late",
             "Homework 3": "Missing (past due)",
-            "Project 1": "Not submitted yet"
+            "Project 1": "Not submitted yet",
         }
 
         for name, status in expected_statuses.items():
-            block = next(
-                block for block in message.split("\n\n") if name in block
-            )
+            block = next(block for block in message.split("\n\n") if name in block)
             self.assertIn(f"Status: **{status}**", block)
 
     # Test 2: Filter submissions by course
     async def test_course_filter(self):
         mock_http = await self.run_submissions(
             [[self.make_assignment("Homework 1", self.tomorrow)]],
-            course="Software Engineering"
+            course="Software Engineering",
         )
 
         # Only the courses call and the matching course are requested
         self.assertEqual(mock_http.get.await_count, 2)
 
-        message = (
-            self.interaction.followup.send.await_args.args[0]
-        )
+        message = self.interaction.followup.send.await_args.args[0]
 
         # Only Software Engineering assignments
         self.assertIn("Homework 1", message)
@@ -220,22 +192,17 @@ class TestSubmissionsCommand(unittest.IsolatedAsyncioTestCase):
             [
                 [
                     self.make_assignment(
-                        "Future Homework",
-                        self.now + timedelta(days=30)
+                        "Future Homework", self.now + timedelta(days=30)
                     ),
-                    self.make_assignment(
-                        "Old Homework",
-                        self.now - timedelta(days=30)
-                    )
+                    self.make_assignment("Old Homework", self.now - timedelta(days=30)),
                 ],
-                []
+                [],
             ],
-            days=7
+            days=7,
         )
 
         self.interaction.followup.send.assert_awaited_once_with(
-            "No assignments due within 7 days of today.",
-            ephemeral=True
+            "No assignments due within 7 days of today.", ephemeral=True
         )
 
     # Test 4: Edge - Canvas returns no submission object
@@ -245,45 +212,32 @@ class TestSubmissionsCommand(unittest.IsolatedAsyncioTestCase):
 
         await self.run_submissions([[assignment], []])
 
-        message = (
-            self.interaction.followup.send.await_args.args[0]
-        )
+        message = self.interaction.followup.send.await_args.args[0]
 
         self.assertIn("Homework 1", message)
         self.assertIn("Status: **Not submitted yet**", message)
 
     # Test 5: User without linked Canvas
     async def test_unlinked_user(self):
-        self.mock_db.get_api_key = AsyncMock(
-            return_value=None
-        )
+        self.mock_db.get_api_key = AsyncMock(return_value=None)
 
-        with patch.object(
-            client, "db", self.mock_db, create=True
-        ):
+        with patch.object(client, "db", self.mock_db, create=True):
             await SubmissionStatus.submissions.callback(
-                self.interaction,
-                days=7,
-                course=None
+                self.interaction, days=7, course=None
             )
 
         self.interaction.followup.send.assert_awaited_once_with(
-            "You haven't linked your Canvas account yet. "
-            "Use /link to get started.",
-            ephemeral=True
+            "You haven't linked your Canvas account yet. " "Use /link to get started.",
+            ephemeral=True,
         )
 
     # Test 6: Canvas API returns an error
     async def test_canvas_api_error(self):
-        await self.run_submissions(
-            [],
-            api_error=401
-        )
+        await self.run_submissions([], api_error=401)
 
         self.interaction.followup.send.assert_awaited_once_with(
-            "Failed to retrieve submissions. "
-            "Canvas API returned error status: 401",
-            ephemeral=True
+            "Failed to retrieve submissions. " "Canvas API returned error status: 401",
+            ephemeral=True,
         )
 
 

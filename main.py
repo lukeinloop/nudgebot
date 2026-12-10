@@ -37,7 +37,7 @@ def main() -> None:
     load_dotenv()
 
     # initialize the database
-    db.bind(provider='sqlite', filename=os.environ["DB_PATH"], create_db=True)
+    db.bind(provider="sqlite", filename=os.environ["DB_PATH"], create_db=True)
     db.generate_mapping(create_tables=True)
 
     # initialize backend

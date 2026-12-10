@@ -44,7 +44,13 @@ class BackendConnection:
         self.db = db
 
     @db_session
-    def update_user(self, discord_id: int, access_token: str, canvas_id: int|None = None, role: str="") -> User:
+    def update_user(
+        self,
+        discord_id: int,
+        access_token: str,
+        canvas_id: int | None = None,
+        role: str = "",
+    ) -> User:
         """Creates a new User model instance in the database, or updates an existing one if one does not already exist.
 
         :param discord_id: Discord snowflake of the user.
@@ -57,10 +63,10 @@ class BackendConnection:
         :rtype: User
         """
 
-        #TODO: input validation
-        
-        #TODO: exception handling
-        
+        # TODO: input validation
+
+        # TODO: exception handling
+
         user: User | None
         user = User.get(discord_id=discord_id)
 
@@ -75,8 +81,13 @@ class BackendConnection:
 
         if user is None:
             # create a new one
-            user = User(discord_id, access_token, canvas_id=getattr(canvas_user, "id", None), role=role)
-        
+            user = User(
+                discord_id,
+                access_token,
+                canvas_id=getattr(canvas_user, "id", None),
+                role=role,
+            )
+
         else:
             # otherwise, update the user
             user.access_token = access_token
@@ -85,14 +96,16 @@ class BackendConnection:
             if canvas_id is None:
                 user.canvas_id = getattr(canvas_user, "id", None)
 
-        #TODO: also do we want to store and keep track of and get when the access token expires? maybe?
+        # TODO: also do we want to store and keep track of and get when the access token expires? maybe?
 
         self.db.commit()
 
         return user
 
     @db_session
-    def get_user(self, discord_id: int|None = None, canvas_id: int|None = None) -> User | None:
+    def get_user(
+        self, discord_id: int | None = None, canvas_id: int | None = None
+    ) -> User | None:
         """Find a user in the database by EITHER their discord or canvas ID. Must pass value in by keyword argument.
         One of the values must NOT be None, otherwise this returns None. If both are not None, searches by discord ID first.
 
@@ -104,24 +117,26 @@ class BackendConnection:
         :rtype: User | None
         """
 
-        #TODO: input validation?
+        # TODO: input validation?
 
-        #TODO: do we need to make a call to canvasapi to get their Canvas user ID via their access token?
+        # TODO: do we need to make a call to canvasapi to get their Canvas user ID via their access token?
         # or do we need to do that when we make them in update_user(), and just assume it shouldn't change?
-        
+
         user = None
         if discord_id is not None:
             user = User.get(discord_id=discord_id)
         elif canvas_id is not None:
             user = User.get(canvas_id=canvas_id)
         else:
-            #TODO: throw an error here or something?
+            # TODO: throw an error here or something?
             pass
 
         return user
 
     @db_session
-    def update_canvas_course(self, course_id: int, name: str, code: str, term: int) -> CanvasCourse:
+    def update_canvas_course(
+        self, course_id: int, name: str, code: str, term: int
+    ) -> CanvasCourse:
         """Create a new canvas course in the database, or update an existing one if it exists.
 
         :param course_id: Canvas course ID.
@@ -136,8 +151,8 @@ class BackendConnection:
         :rtype: CanvasCourse
         """
 
-        #TODO: input validation
-        #TODO: exception handling
+        # TODO: input validation
+        # TODO: exception handling
 
         course: CanvasCourse | None
         course = CanvasCourse.get(course_id=course_id)
@@ -167,26 +182,25 @@ class BackendConnection:
         :rtype: bool
         """
 
-        #TODO: input validation
-        #TODO: we actually need to call this somewhere, and actually make canvasapi calls and stuff
-        #TODO: add a way to un-enroll a user from a course, like, what if they drop it or something? it doens't need to show up in, ex. PriorityList.
+        # TODO: input validation
+        # TODO: we actually need to call this somewhere, and actually make canvasapi calls and stuff
+        # TODO: add a way to un-enroll a user from a course, like, what if they drop it or something? it doens't need to show up in, ex. PriorityList.
 
         # find the user
         user = self.get_user(discord_id=discord_id)
         if user is None:
-            #TODO: error message...?
+            # TODO: error message...?
             return False
 
         # find the course
         course = self.get_canvas_course(course_id=course_id)
         if course is None:
-            #TODO: error message...?
+            # TODO: error message...?
             return False
 
         user.courses.add(course)
 
         return True
-
 
     @db_session
     def get_canvas_course(self, course_id: int) -> CanvasCourse | None:
@@ -199,10 +213,10 @@ class BackendConnection:
         """
 
         if not isinstance(course_id, int):
-            #TODO: throw an error?
+            # TODO: throw an error?
             return None
 
-        #TODO: grab latest information from canvasapi, and update the course with it
+        # TODO: grab latest information from canvasapi, and update the course with it
         # api = Canvas(URL, ) #TODO we cannot do this without an API key, so maybe we need to pass that in...?
 
         course = None
@@ -220,7 +234,7 @@ class BackendConnection:
         :return: A list of associated CanvasCourse models.
         :rtype: List[CanvasCourse]
         """
-        
+
         # Retrieve the user from the database using their discord ID
         user = User.get(discord_id=discord_id)
 
@@ -237,7 +251,7 @@ class BackendConnection:
         # initialize Canvas API connection using the access token. CANVAS_URL is retrieved from an environment variable
         api = Canvas(environ["CANVAS_URL"], user.access_token)
 
-        # Retrieve the Canvas user associated with the access token. 
+        # Retrieve the Canvas user associated with the access token.
         # Using self tells Canvas to identify the user based off the access token
         try:
             canvas_user = api.get_user("self")
@@ -249,11 +263,9 @@ class BackendConnection:
         if user.canvas_id is None:
             user.canvas_id = canvas_user.id
 
-        # Only retrieve courses with active enrollments. Converting to a list forces CanvasAPI to retrieve 
+        # Only retrieve courses with active enrollments. Converting to a list forces CanvasAPI to retrieve
         # the courses from Canvas rather than leave them in a "PaginatedList"
-        canvas_courses = list(
-            canvas_user.get_courses(enrollment_state="active")
-        )
+        canvas_courses = list(canvas_user.get_courses(enrollment_state="active"))
 
         # Iterate through the courses provided
         for course in canvas_courses:
@@ -267,36 +279,35 @@ class BackendConnection:
             if course_id is None:
                 continue
 
-            # Retrieve name and course code 
+            # Retrieve name and course code
             course_name = getattr(course, "name", None)
             course_code = getattr(course, "course_code", None)
 
-            # Skip courses that don't contain enough information to identify them 
+            # Skip courses that don't contain enough information to identify them
             if not course_name and not course_code:
                 continue
 
             # Create a new CanvasCourse database record or update the existing one
-            #  Use the course code as a fall back if course name isn't available 
+            #  Use the course code as a fall back if course name isn't available
             # use "unkown" if canvas doesn't provide a course code
-            # TODO term is left as none rn as I have yet to fix it 
+            # TODO term is left as none rn as I have yet to fix it
             db_course = self.update_canvas_course(
                 course_id,
                 course_name or course_code or "Unnamed Course",
                 course_code or "Unknown",
-                None
+                None,
             )
 
             # Associate the retrieved courses with the user
             user.courses.add(db_course)
 
-            #TODO: do we only want to list the ones for the current term?
+            # TODO: do we only want to list the ones for the current term?
             # we could make a call to canvas to get the current term, and then
             # maybe add like a current_term=True parameter here? so we default to only those in the current term?
 
         # return all CanvasCourse records associated with user
         return list(user.courses)
 
-        
     @db_session
     def create_guild(self, guild_id: int) -> DiscordGuild:
         """Create a new Discord Guild (server) in the database
@@ -307,9 +318,9 @@ class BackendConnection:
         :rtype: DiscordGuild
         """
 
-        #TODO input validation
+        # TODO input validation
 
-        #TODO: check the discord API...?
+        # TODO: check the discord API...?
 
         guild: DiscordGuild | None
         guild = DiscordGuild.get(guild_id=guild_id)
@@ -336,8 +347,8 @@ class BackendConnection:
         :rtype: DiscordGuild | None
         """
 
-        #TODO: input validation?
-        #TODO: like, check for information from the discord API?
+        # TODO: input validation?
+        # TODO: like, check for information from the discord API?
 
         guild = None
         guild = DiscordGuild.get(guild_id=guild_id)
@@ -357,9 +368,9 @@ class BackendConnection:
         :rtype: DiscordChannel
         """
 
-        #TODO input validation
+        # TODO input validation
 
-        #TODO check if the channel and guild actually exist...?
+        # TODO check if the channel and guild actually exist...?
 
         channel: DiscordChannel | None
         channel = DiscordChannel.get(channel_id=channel_id)
@@ -368,7 +379,7 @@ class BackendConnection:
             channel = DiscordChannel(channel_id=channel_id, guild_id=guild_id)
 
         else:
-            #TODO: throw an error for trying to create an existing one...?
+            # TODO: throw an error for trying to create an existing one...?
             # might be better just to do nothing and have nothing change... this way you can get the channel?
             pass
 
@@ -387,14 +398,22 @@ class BackendConnection:
         :rtype: DiscordChannel | None
         """
 
-        #TODO: get like, updated information from the Discord API? from the guild associated with the channel? or just the channel?
+        # TODO: get like, updated information from the Discord API? from the guild associated with the channel? or just the channel?
         channel = None
         channel = DiscordChannel.get(channel_id=channel_id)
 
         return channel
 
     @db_session
-    def update_assignment(self, assignment_id: int, course_id: int, title: str, due_at: datetime, last_modified: datetime, description: str | None = None) -> Assignment:
+    def update_assignment(
+        self,
+        assignment_id: int,
+        course_id: int,
+        title: str,
+        due_at: datetime,
+        last_modified: datetime,
+        description: str | None = None,
+    ) -> Assignment:
         """Creates a new assignment model in the database, or updates one if it already exists.
 
         :param assignment_id: ID of the assignment from Canvas
@@ -413,14 +432,21 @@ class BackendConnection:
         :rtype: Assignment
         """
 
-        #TODO input validation
+        # TODO input validation
 
         assignment: Assignment | None
         assignment = Assignment.get(assignment_id=assignment_id)
 
         # if the assignment doesn't exist, it must be new, so make a new one
         if assignment is None:
-            assignment = Assignment(assignment_id=assignment_id, course_id=course_id, title=title, due_at=due_at, last_modified=last_modified, description=description)
+            assignment = Assignment(
+                assignment_id=assignment_id,
+                course_id=course_id,
+                title=title,
+                due_at=due_at,
+                last_modified=last_modified,
+                description=description,
+            )
 
         # otherwise, update the updatable attributes
         else:
@@ -434,7 +460,9 @@ class BackendConnection:
         return assignment
 
     @db_session
-    def get_assignment(self, discord_id: int, assignment_id: int, course_id: int) -> Assignment | None:
+    def get_assignment(
+        self, discord_id: int, assignment_id: int, course_id: int
+    ) -> Assignment | None:
         """Gets an assignment from Canvas, updates the local db with it, and returns it.
 
         :param discord_id: Discord snowflake ID of the user with the assignment.
@@ -450,7 +478,7 @@ class BackendConnection:
         user = User.get(discord_id=discord_id)
 
         if user is None:
-            #TODO: throw an error?
+            # TODO: throw an error?
             return None
 
         # check Canvas for it
@@ -460,7 +488,14 @@ class BackendConnection:
         # try and find it
         for asmnt in assignments:
             if asmnt.id == assignment_id:
-                assignment = self.update_assignment(asmnt.id, course_id, asmnt.title, asmnt.due_at, asmnt.last_modified, asmnt.description)
+                assignment = self.update_assignment(
+                    asmnt.id,
+                    course_id,
+                    asmnt.title,
+                    asmnt.due_at,
+                    asmnt.last_modified,
+                    asmnt.description,
+                )
 
                 return assignment
 
@@ -470,7 +505,13 @@ class BackendConnection:
         return assignment
 
     @db_session
-    def update_reminder(self, discord_id: int, assignment_id: int, remind_at: datetime | None = None, sent_at: datetime | None = None) -> Reminder:
+    def update_reminder(
+        self,
+        discord_id: int,
+        assignment_id: int,
+        remind_at: datetime | None = None,
+        sent_at: datetime | None = None,
+    ) -> Reminder:
         """Creates a new reminder instance, or updates one if it already exists. The model doesn't have its own ID,
         so they are identified by the unique combination of discord and assignment IDs, as each user cannot set more than
         one reminder for each assignment. TODO: I think?
@@ -487,8 +528,8 @@ class BackendConnection:
         :rtype: Reminder
         """
 
-        #TODO input validation
-        #TODO validate that the user is actually in the class? is this something we want to do?
+        # TODO input validation
+        # TODO validate that the user is actually in the class? is this something we want to do?
 
         reminder: Reminder | None
         # must search by both discord and assignment ID because reminders are otherwise not unique
@@ -499,7 +540,7 @@ class BackendConnection:
         assignment = Assignment.get(assignment_id=assignment_id)
 
         if assignment is None:
-            #TODO: throw an error or something, every reminder should have an assignment
+            # TODO: throw an error or something, every reminder should have an assignment
             r_date = datetime.now()
         else:
             # default to 3 days before it is due
@@ -507,7 +548,9 @@ class BackendConnection:
 
         # doesn't exist, make a new one
         if reminder is None:
-            reminder = Reminder(discord_id=discord_id, assignment_id=assignment_id, remind_at=r_date)
+            reminder = Reminder(
+                discord_id=discord_id, assignment_id=assignment_id, remind_at=r_date
+            )
 
         else:
             # update existing values
@@ -519,9 +562,9 @@ class BackendConnection:
         return reminder
 
     @db_session
-    #TODO FIXME VERY IMPORTANT need to make sure that assignment IDs are unique across courses,
+    # TODO FIXME VERY IMPORTANT need to make sure that assignment IDs are unique across courses,
     # as all of the code thus far has been written with that assumption. IF NOT, NEED TO ADD EXPLICIT PRIMARY KEYS,
-    # and also figure out a good way to discriminate between reminders without having to pass the 
+    # and also figure out a good way to discriminate between reminders without having to pass the
     # course id, assignment id, and discord ID every time.
     def get_reminder(self, discord_id: int, assignment_id: int) -> Reminder | None:
         """Get the Reminder model instance associated with the discord and assignment ID.
@@ -544,7 +587,14 @@ class BackendConnection:
         return reminder
 
     @db_session
-    def update_announcement(self, discord_id: int, course_id: int, channel_id: int, last_checked: datetime | None, ping: bool = False) -> Announcement:
+    def update_announcement(
+        self,
+        discord_id: int,
+        course_id: int,
+        channel_id: int,
+        last_checked: datetime | None,
+        ping: bool = False,
+    ) -> Announcement:
         """Setup a new discord channel to send announcements in, or update one if it exists
 
         :param discord_id: Discord snowflake ID of the user setting up the announcements.
@@ -561,16 +611,21 @@ class BackendConnection:
         :rtype: Announcement
         """
 
-        #TODO input validation
+        # TODO input validation
 
-        #TODO error handling or something
+        # TODO error handling or something
 
         announcement: Announcement | None
         announcement = Announcement.get(discord_id=discord_id, course_id=course_id)
 
         # make a new one if it doesn't exist
         if announcement is None:
-            announcement = Announcement(discord_id=discord_id, course_id=course_id, channel_id=channel_id, ping=ping)
+            announcement = Announcement(
+                discord_id=discord_id,
+                course_id=course_id,
+                channel_id=channel_id,
+                ping=ping,
+            )
 
         # otherwise, update existing values
         else:
@@ -595,7 +650,7 @@ class BackendConnection:
         :rtype: Announcement | None
         """
 
-        #TODO: input validation?
+        # TODO: input validation?
 
         announcement: Announcement | None
         announcement = Announcement.get(course_id=course_id, channel_id=channel_id)
@@ -617,10 +672,9 @@ class BackendConnection:
         """
 
         announcement = self.get_announcement(course_id, channel_id)
-        
+
         if announcement is None:
             return False
         else:
             Announcement.delete(announcement)
             return True
-
