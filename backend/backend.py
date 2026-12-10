@@ -601,3 +601,26 @@ class BackendConnection:
         announcement = Announcement.get(course_id=course_id, channel_id=channel_id)
 
         return announcement
+
+    @db_session
+    def delete_announcement(self, course_id: int, channel_id: int) -> bool:
+        """Delete the Announcement instance identified by its course ID and channel ID.
+        Once deleted, announcements will no longer be polled from that course and sent to
+        that Discord channel.
+
+        :param course_id: Canvas ID of the course announcements are configured for
+        :type course_id: int
+        :param channel_id: Discord snowflake ID of the channel announcements are configured to send in
+        :type channel_id: int
+        :return: True if the announcement was deleted, False otherwise (e.g. it could not be found.)
+        :rtype: bool
+        """
+
+        announcement = self.get_announcement(course_id, channel_id)
+        
+        if announcement is None:
+            return False
+        else:
+            Announcement.delete(announcement)
+            return True
+
