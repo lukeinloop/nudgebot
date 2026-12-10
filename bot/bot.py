@@ -223,6 +223,50 @@ async def on_message(message: discord.Message):
     return
 
 
+def build_help_text(
+    commands: list[
+        app_commands.Command | app_commands.Group | app_commands.ContextMenu
+    ],
+) -> str:
+    """
+    Build the message shown by /help.
+
+    Every slash command is listed alphabetically with its description,
+    so new commands show up automatically. Commands that are hidden from
+    regular members by default are marked as admin-only.
+
+    :param commands: The commands registered on the bot's command tree.
+    :type commands: list[app_commands.Command | app_commands.Group | app_commands.ContextMenu]
+    :return: The help message text.
+    :rtype: str
+    """
+    lines = ["**NudgeBot commands**"]
+    for command in sorted(commands, key=lambda c: c.name):
+        # context menu commands (right-click) have no description, skip them
+        if isinstance(command, app_commands.ContextMenu):
+            continue
+        line = f"`/{command.name}` - {command.description}"
+        if command.default_permissions is not None:
+            line += " *(admins only)*"
+        lines.append(line)
+    lines.append("")
+    lines.append("New here? Start with `/link` to connect your Canvas account.")
+    return "\n".join(lines)
+
+
+@client.tree.command(name="help")
+async def help_command(interaction: discord.Interaction) -> None:
+    """
+    List every NudgeBot command and what it does.
+
+    :param interaction: The Discord interaction that triggered the command.
+    :type interaction: discord.Interaction
+    """
+    await interaction.response.send_message(
+        build_help_text(client.tree.get_commands()), ephemeral=True
+    )
+
+
 class PerformanceMonitor:
     """
     Watch for errors then alert the host by email when one happens,
