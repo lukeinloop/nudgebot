@@ -369,12 +369,23 @@ class AssignmentReminders:
         :param lead_times: How long before each due date to remind, e.g. "1d, 2h".
         :type lead_times: str | None
         """
+        await interaction.response.defer(ephemeral=True)
+
         parsed: Optional[list[int]] = None
         if lead_times is not None:
             try:
                 parsed = parse_lead_times(lead_times)
             except LeadTimeError as e:
-                await interaction.response.send_message(str(e), ephemeral=True)
+                await interaction.followup.send(str(e), ephemeral=True)
+                return
+
+        # CWE-306: only turn reminders on for a verified Canvas account.
+        # Turning them off is always allowed (Discord already verified who asked).
+        if enabled:
+            try:
+                await self.authenticate_canvas_user(interaction.user.id)
+            except CanvasAuthError as e:
+                await interaction.followup.send(str(e), ephemeral=True)
                 return
 
         backend = self.bot.backend
@@ -386,7 +397,7 @@ class AssignmentReminders:
             interaction.user.id, reminders_enabled=enabled, lead_times=parsed
         )
         if settings is None:
-            await interaction.response.send_message(NOT_LINKED, ephemeral=True)
+            await interaction.followup.send(NOT_LINKED, ephemeral=True)
             return
 
         if enabled:
@@ -398,7 +409,7 @@ class AssignmentReminders:
         else:
             message = "🔕 Assignment reminders are off."
 
-        await interaction.response.send_message(message, ephemeral=True)
+        await interaction.followup.send(message, ephemeral=True)
 
     @app_commands.describe(enabled="Whether to DM you new Canvas announcements")
     async def announcement_dms(
@@ -412,6 +423,16 @@ class AssignmentReminders:
         :param enabled: Whether announcement DMs should be on.
         :type enabled: bool
         """
+        await interaction.response.defer(ephemeral=True)
+
+        # CWE-306: only turn announcement DMs on for a verified Canvas account
+        if enabled:
+            try:
+                await self.authenticate_canvas_user(interaction.user.id)
+            except CanvasAuthError as e:
+                await interaction.followup.send(str(e), ephemeral=True)
+                return
+
         # start from now so turning this on doesn't flood old announcements
         settings = self.bot.backend.update_notification_settings(
             interaction.user.id,
@@ -419,10 +440,10 @@ class AssignmentReminders:
             announcements_since=datetime.now(timezone.utc) if enabled else None,
         )
         if settings is None:
-            await interaction.response.send_message(NOT_LINKED, ephemeral=True)
+            await interaction.followup.send(NOT_LINKED, ephemeral=True)
             return
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             (
                 "✅ I'll DM you new announcements from your Canvas courses."
                 if enabled
@@ -495,6 +516,47 @@ class AssignmentReminders:
         """
         await self._set_muted(interaction, course, False)
 
+    async def authenticate_canvas_user(self, discord_id: int) -> str:
+        """
+        CWE-306: Missing Authentication for Critical Function.
+
+        Confirm that a Discord user has a linked Canvas account AND that
+        Canvas still accepts their access token, before running a critical
+        function that acts on their Canvas account (turning on reminders or
+        announcement DMs, muting courses).
+
+        Discord already authenticates *who* ran a slash command
+        (``interaction.user.id`` can't be faked), but /link saves whatever is
+        DMed to the bot without checking it, so a stored token may be wrong,
+        expired or deleted. This checks it with Canvas itself.
+
+        :param discord_id: Discord snowflake ID of the user (from ``interaction.user.id``).
+        :type discord_id: int
+        :return: The user's verified Canvas access token.
+        :rtype: str
+        :raises CanvasAuthError: If the user isn't linked, Canvas rejects the
+            token, or Canvas can't be reached to check it.
+        """
+        user = self.bot.backend.get_user(discord_id=discord_id)
+        if user is None or not user.access_token:
+            raise CanvasAuthError(NOT_LINKED)
+
+        api_key = str(user.access_token)
+
+        feed = CanvasFeed()
+        try:
+            valid = await feed.verify_token(api_key)
+        except Exception as e:
+            log.warning("Couldn't verify Canvas token for %s: %s", discord_id, e)
+            raise CanvasAuthError(CANVAS_UNREACHABLE) from e
+        finally:
+            await feed.close()
+
+        if not valid:
+            raise CanvasAuthError(TOKEN_REJECTED)
+
+        return api_key
+
     async def _get_canvas_courses(self, discord_id: int) -> dict[int, str] | None:
         """The user's active Canvas courses (ID -> name), or None if not linked."""
         user = self.bot.backend.get_user(discord_id=discord_id)
@@ -512,8 +574,16 @@ class AssignmentReminders:
     ) -> None:
         await interaction.response.defer(ephemeral=True)
 
+        # CWE-306: changing notification settings requires a verified Canvas account
         try:
-            courses = await self._get_canvas_courses(interaction.user.id)
+            api_key = await self.authenticate_canvas_user(interaction.user.id)
+        except CanvasAuthError as e:
+            await interaction.followup.send(str(e), ephemeral=True)
+            return
+
+        feed = CanvasFeed()
+        try:
+            courses = await feed.get_courses(api_key)
         except Exception as e:
             log.warning("Course lookup failed: %s", e)
             await interaction.followup.send(
@@ -521,10 +591,8 @@ class AssignmentReminders:
                 ephemeral=True,
             )
             return
-
-        if courses is None:
-            await interaction.followup.send(NOT_LINKED, ephemeral=True)
-            return
+        finally:
+            await feed.close()
 
         resolved = resolve_course(course, courses)
         if resolved is None:
@@ -1364,6 +1432,40 @@ DEFAULT_INTERVAL_MINUTES = 5
 
 NOT_LINKED = "You haven't linked your Canvas account yet. Use /link to get started."
 
+TOKEN_REJECTED = (
+    "Canvas didn't accept your saved access token (it may have expired or been "
+    "deleted). Create a new token in Canvas, run /link, and DM me only the new token."
+)
+
+CANVAS_UNREACHABLE = "Couldn't reach Canvas to check your account. Try again later."
+
+TOKEN_REJECTED_DM = (
+    "⚠️ I paused your NudgeBot reminders because Canvas stopped accepting your "
+    "access token. Create a new token in Canvas, run /link, then turn reminders "
+    "back on with `/reminders enabled:True`."
+)
+
+
+class CanvasAuthError(Exception):
+    """
+    CWE-306: raised when a user can't be authenticated with Canvas, so a
+    critical function (one that uses their Canvas account) must not run.
+    The message is safe to show to the user.
+    """
+
+
+def is_canvas_auth_error(error: BaseException) -> bool:
+    """
+    CWE-306: whether an error means Canvas rejected the access token (HTTP 401).
+
+    :param error: An exception raised while calling the Canvas API.
+    :type error: BaseException
+    :rtype: bool
+    """
+    return (
+        isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 401
+    )
+
 
 def notify_interval_minutes() -> float:
     """
@@ -1784,6 +1886,26 @@ class CanvasFeed:
         response.raise_for_status()
         return response.json()
 
+    async def verify_token(self, api_key: str) -> bool:
+        """
+        CWE-306: ask Canvas whether an access token is valid, by requesting
+        the profile of the user it belongs to (``/users/self``).
+
+        :param api_key: The Canvas access token to check.
+        :type api_key: str
+        :return: True if Canvas accepts the token, False if Canvas rejects it (401).
+        :rtype: bool
+        :raises httpx.HTTPError: If Canvas can't be reached or returns another error.
+        """
+        response = await self._http.get(
+            f"{self.base_url}/api/v1/users/self",
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+        if response.status_code == 401:
+            return False
+        response.raise_for_status()
+        return True
+
     async def get_courses(self, api_key: str) -> dict[int, str]:
         """Return the user's active courses as Canvas course ID -> name."""
         data = await self._get(
@@ -1940,7 +2062,15 @@ class ReminderNotifier:
         api_key = str(user.access_token)
 
         now = self.clock()
-        courses = await self.feed.get_courses(api_key)
+
+        # CWE-306: if Canvas rejects the stored token, stop using it
+        try:
+            courses = await self.feed.get_courses(api_key)
+        except Exception as e:
+            if is_canvas_auth_error(e):
+                await self._pause_for_rejected_token(settings)
+                return
+            raise
 
         if settings.reminders_enabled and settings.lead_times:
             delivered = await self._send_reminders(settings, api_key, courses, now)
@@ -1949,6 +2079,24 @@ class ReminderNotifier:
 
         if settings.announcements_enabled:
             await self._send_announcement_dms(settings, api_key, courses, now)
+
+    async def _pause_for_rejected_token(self, settings: Any) -> None:
+        """
+        CWE-306: Canvas rejected a user's access token, so the bot can no
+        longer authenticate as them. Turn their notifications off (their lead
+        times and muted courses are kept) so the loop stops sending the bad
+        token to Canvas every few minutes, and tell them how to fix it.
+        """
+        log.info(
+            "Canvas rejected the token for %s; pausing notifications",
+            settings.discord_id,
+        )
+        self.backend.update_notification_settings(
+            settings.discord_id,
+            reminders_enabled=False,
+            announcements_enabled=False,
+        )
+        await self.send_dm(settings.discord_id, TOKEN_REJECTED_DM)
 
     async def _send_reminders(
         self, settings: Any, api_key: str, courses: dict[int, str], now: datetime

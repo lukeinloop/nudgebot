@@ -19,12 +19,21 @@ import asyncio
 import unittest
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
 
 from pony.orm import db_session
 
 from backend.backend import BackendConnection
 from backend.models import NotificationSetting, SentNotification, User, db
 from bot.student_tools import (
+    CANVAS_UNREACHABLE,
+    NOT_LINKED,
+    TOKEN_REJECTED,
+    TOKEN_REJECTED_DM,
+    AssignmentReminders,
+    CanvasAuthError,
     LeadTimeError,
     ReminderNotifier,
     UpcomingAssignment,
@@ -32,6 +41,7 @@ from bot.student_tools import (
     format_lead_time,
     format_reminder,
     html_to_text,
+    is_canvas_auth_error,
     parse_lead_times,
     planner_item_to_assignment,
     reminder_key,
@@ -250,13 +260,111 @@ class TestResolveCourse(unittest.TestCase):
 # ---------- notifier tests with the real backend ----------
 
 
+def canvas_error(status: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://canvas.ou.edu/api/v1/courses")
+    return httpx.HTTPStatusError(
+        str(status), request=request, response=httpx.Response(status, request=request)
+    )
+
+
+# ---------- CWE-306: authentication for critical functions ----------
+
+
+class TestCanvasAuthentication(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.bot = MagicMock()
+        self.reminders = AssignmentReminders(self.bot)
+        user = MagicMock()
+        user.access_token = "stored token"
+        self.bot.backend.get_user = MagicMock(return_value=user)
+
+    def fake_feed(self, verify: Any) -> MagicMock:
+        feed = MagicMock()
+        feed.verify_token = AsyncMock(side_effect=verify)
+        feed.close = AsyncMock()
+        return feed
+
+    async def test_valid_token_is_returned(self):
+        with patch("bot.student_tools.CanvasFeed", return_value=self.fake_feed([True])):
+            self.assertEqual(
+                await self.reminders.authenticate_canvas_user(1), "stored token"
+            )
+
+    async def test_not_linked(self):
+        self.bot.backend.get_user = MagicMock(return_value=None)
+        with self.assertRaises(CanvasAuthError) as caught:
+            await self.reminders.authenticate_canvas_user(1)
+        self.assertEqual(str(caught.exception), NOT_LINKED)
+
+    async def test_rejected_token(self):
+        with patch(
+            "bot.student_tools.CanvasFeed", return_value=self.fake_feed([False])
+        ):
+            with self.assertRaises(CanvasAuthError) as caught:
+                await self.reminders.authenticate_canvas_user(1)
+        self.assertEqual(str(caught.exception), TOKEN_REJECTED)
+
+    async def test_canvas_down(self):
+        feed = self.fake_feed(httpx.RequestError("timed out"))
+        with patch("bot.student_tools.CanvasFeed", return_value=feed):
+            with self.assertRaises(CanvasAuthError) as caught:
+                await self.reminders.authenticate_canvas_user(1)
+        self.assertEqual(str(caught.exception), CANVAS_UNREACHABLE)
+        feed.close.assert_awaited()
+
+    def make_interaction(self) -> MagicMock:
+        interaction = MagicMock()
+        interaction.user.id = 1
+        interaction.response.defer = AsyncMock()
+        interaction.followup.send = AsyncMock()
+        return interaction
+
+    async def test_reminders_not_turned_on_without_valid_token(self):
+        interaction = self.make_interaction()
+        with patch(
+            "bot.student_tools.CanvasFeed", return_value=self.fake_feed([False])
+        ):
+            await self.reminders.reminders(interaction, enabled=True)
+
+        self.bot.backend.update_notification_settings.assert_not_called()
+        interaction.followup.send.assert_awaited_once_with(
+            TOKEN_REJECTED, ephemeral=True
+        )
+
+    async def test_turning_reminders_off_needs_no_canvas_check(self):
+        interaction = self.make_interaction()
+        feed = self.fake_feed([False])
+        with patch("bot.student_tools.CanvasFeed", return_value=feed):
+            await self.reminders.reminders(interaction, enabled=False)
+
+        feed.verify_token.assert_not_called()
+        self.bot.backend.update_notification_settings.assert_called_once()
+
+    async def test_announcement_dms_not_turned_on_without_valid_token(self):
+        interaction = self.make_interaction()
+        with patch(
+            "bot.student_tools.CanvasFeed", return_value=self.fake_feed([False])
+        ):
+            await self.reminders.announcement_dms(interaction, enabled=True)
+
+        self.bot.backend.update_notification_settings.assert_not_called()
+
+    def test_is_canvas_auth_error(self):
+        self.assertTrue(is_canvas_auth_error(canvas_error(401)))
+        self.assertFalse(is_canvas_auth_error(canvas_error(500)))
+        self.assertFalse(is_canvas_auth_error(ValueError("x")))
+
+
 class FakeFeed:
     def __init__(self) -> None:
         self.courses: dict[int, str] = {101: "CS 3203", 202: "MATH 2924"}
         self.assignments: list[UpcomingAssignment] = []
         self.announcements: list[dict[str, Any]] = []
+        self.error: Exception | None = None
 
     async def get_courses(self, api_key: str) -> dict[int, str]:
+        if self.error is not None:
+            raise self.error
         return self.courses
 
     async def get_upcoming_assignments(self, api_key, course_names, now, window):
@@ -403,6 +511,41 @@ class TestReminderNotifier(unittest.TestCase):
         self.dms_open = True
         self.run_once()
         self.assertEqual(len(self.dms), 1)
+
+    def test_rejected_token_pauses_notifications(self):
+        self.backend.update_notification_settings(
+            self.DISCORD_ID,
+            reminders_enabled=True,
+            announcements_enabled=True,
+            announcements_since=NOW,
+            lead_times=[1440],
+        )
+        self.feed.error = canvas_error(401)
+
+        self.run_once()
+        self.assertEqual(self.dms, [(self.DISCORD_ID, TOKEN_REJECTED_DM)])
+
+        s = self.backend.get_notification_settings(self.DISCORD_ID)
+        assert s is not None
+        self.assertFalse(s.reminders_enabled)
+        self.assertFalse(s.announcements_enabled)
+        self.assertEqual(s.lead_times, [1440])  # kept for when they relink
+
+        # paused users are skipped, so the bad token isn't used again
+        self.run_once()
+        self.assertEqual(len(self.dms), 1)
+
+    def test_other_canvas_errors_dont_pause(self):
+        self.backend.update_notification_settings(
+            self.DISCORD_ID, reminders_enabled=True, lead_times=[1440]
+        )
+        self.feed.error = canvas_error(500)
+
+        self.run_once()
+        s = self.backend.get_notification_settings(self.DISCORD_ID)
+        assert s is not None
+        self.assertTrue(s.reminders_enabled)
+        self.assertEqual(self.dms, [])
 
     def test_announcement_dms(self):
         self.backend.update_notification_settings(
