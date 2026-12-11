@@ -213,6 +213,18 @@ def make_interaction(user_id=42, in_guild=True):
     return interaction
 
 
+def assert_no_pings(test, allowed_mentions):
+    """
+    Check that a message can't ping anyone (CWE-200).
+
+    discord.AllowedMentions doesn't support ==, so check each setting.
+    """
+    test.assertIsInstance(allowed_mentions, discord.AllowedMentions)
+    test.assertFalse(allowed_mentions.everyone)
+    test.assertFalse(allowed_mentions.users)
+    test.assertFalse(allowed_mentions.roles)
+
+
 def last_reply(interaction):
     args, kwargs = interaction.followup.send.call_args
     assert kwargs.get("ephemeral") is True
@@ -273,7 +285,7 @@ class TestStartPoll(unittest.IsolatedAsyncioTestCase):
     async def test_question_cannot_ping_everyone(self):
         await self.start(question="@everyone free points")
         kwargs = self.interaction.channel.send.call_args.kwargs
-        self.assertEqual(kwargs["allowed_mentions"], discord.AllowedMentions.none())
+        assert_no_pings(self, kwargs["allowed_mentions"])
 
     async def test_setup_messages_are_private(self):
         await self.start()
@@ -416,7 +428,7 @@ class TestClosePoll(unittest.IsolatedAsyncioTestCase):
         args, kwargs = self.channel.send.call_args
         self.assertIn("2 of 3", args[0])
         self.assertIn("<@3>", args[0])
-        self.assertEqual(kwargs["allowed_mentions"], discord.AllowedMentions.none())
+        assert_no_pings(self, kwargs["allowed_mentions"])
 
     async def test_summary_never_contains_tokens(self):
         await self.close()
