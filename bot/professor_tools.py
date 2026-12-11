@@ -1,6 +1,8 @@
 from __future__ import annotations
 import asyncio
+import logging
 import os
+import traceback
 from canvasapi import Canvas
 import discord
 from discord import Poll, app_commands
@@ -17,7 +19,7 @@ from bot.student_tools import format_announcement, parse_canvas_date
 if TYPE_CHECKING:
     from bot.bot import NudgeBot
 
-
+log = logging.getLogger("nudgebot.announcements")
 class CanvasAnnouncements:
     """The CanvasAnnouncements feature. It handles setting up the announcement (channel,
     class, user, etc.) but does NOT handle actually polling for announcements.
@@ -53,7 +55,6 @@ class CanvasAnnouncements:
         self.polling_loop = polling_loop
         polling_loop.start()
 
-    #TODO: does this have to be async or not?
     async def send_announcement(self, channel_id: int, text: str) -> bool:
         """Sends an announcement as a Discord message in the given channel.
         Does no significant input validation, and sends straight to the server,
@@ -73,12 +74,12 @@ class CanvasAnnouncements:
             return False
 
         if channel is not None:
-            #TODO: probably some more checks we need and want to do here (channel type, perms, etc.)
+            # probably worth it to do some more checks we need and want to do here (channel type, perms, etc.)
 
             try:
                 await channel.send(text, suppress_embeds=True)
             except:
-                #TODO: log the error message???
+                log.info("Discord channel in send_announcement is None.")
                 return False
             
             return True
@@ -182,7 +183,7 @@ class CanvasAnnouncements:
                 )
                 return False
             elif course not in courses:
-                # TODO: "course_id" might be too vauge a number to send, replace with like "course_name" or something that we grab from canvasapi
+                # note: "course_id" might be too vauge a number to send, replace with like "course_name" or something that we grab from canvasapi
                 await interaction.response.send_message(
                     f"You must be enrolled in the course to set up announcements! Not enrolled in course: {course_id}",
                     ephemeral=True,
@@ -235,8 +236,6 @@ class CanvasAnnouncements:
 
         # grab the courses the user is in
         courses = self.bot.backend.get_courses_by_user(interaction.user.id)
-
-        # TODO: do some kind of sorting? filter by what the user has currently typed?
 
         # list them as options
         for course in courses:
@@ -308,8 +307,6 @@ class CanvasAnnouncements:
         # grab the courses the user is in
         courses = self.bot.backend.get_courses_by_user(interaction.user.id)
 
-        # TODO: do some kind of sorting? filter by what the user has currently typed?
-
         # list them as options
         for course in courses:
             choices.append(
@@ -321,7 +318,14 @@ class CanvasAnnouncements:
 
 class AnnouncementsPoller:
     def __init__(self, backend: BackendConnection, send_announcement: Callable):
-        #TODO: docstring
+        """Class to hold methods for the event loops that run at intervals to poll Canvas for Announcements.
+        Based off of the work done on student_tools.py.
+
+        :param backend: The backend connection to the bot.
+        :type backend: BackendConnection
+        :param send_announcement: A function that will send the announcement passed to it to Discord.
+        :type send_announcement: Callable
+        """
         self.backend = backend
         self.send_announcement = send_announcement
 
@@ -338,7 +342,7 @@ class AnnouncementsPoller:
                 user = self.backend.get_user(discord_id=config.discord_id)
 
                 if user is None:
-                    #TODO: log that the user could not be found for given config ID
+                    log.info(f"User could not be found for config ID: {config.get_pk()}")
                     continue
 
                 token: str = user.access_token
@@ -347,11 +351,12 @@ class AnnouncementsPoller:
                 api = Canvas(os.environ["CANVAS_URL"], token)
 
                 # poll for new announcements from the configured course
-                #TODO: use like, the since=config.last_updated option !!! FIXME
                 try:
+                    # might be worth investigating using like, a since= parameter here,
+                    # although we are not reading enough announcements for it to matter yet
                     announcements = list(api.get_announcements([config.course_id]))
                 except:
-                    pass #TODO FIXME need to like, log something here at least !!!
+                    log.info(f"Error encountered retreiving announcements: {traceback.format_exc()}")
                     continue
 
                 for announcement in announcements:
