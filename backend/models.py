@@ -21,7 +21,6 @@ from pony.orm import (
 
 db = Database()
 
-# TODO: https://stackoverflow.com/questions/14461851/how-to-have-an-automatic-timestamp-in-sqlite
 
 """This is the models.py file, which contains each of the PonyORM Models used in the code.
 This file takes the place of the previous raw SQL table definition that was in backend.py.
@@ -41,7 +40,7 @@ class User(db.Entity):
     canvas_id = Optional(int, unique=True)
     # canvas access token (generated from canvas settings page)
     access_token = Required(str, unique=True, max_len=72)
-    # role (TODO: find some way to make this an enum or something), one of 'professor' 'student' or 'ta'
+    # role 
     role = Optional(str, max_len=20)
 
     # entity relationships (PonyORM requires all relationships to be bi-directionally defined)
@@ -61,7 +60,6 @@ class User(db.Entity):
         :param access_token: Canvas access token of the user
         :type access_token: str
         """
-        # TODO: re-add encryption
         super().__init__(discord_id=discord_id, access_token=access_token, **kwargs)
 
 
@@ -72,7 +70,6 @@ class CanvasCourse(db.Entity):
     name = Required(str, max_len=100)
     # course code (ex: CS3203), from Canvas
     code = Required(str, max_len=64)
-    # TODO FIXME we might have to get this from the Term object, and then do some math to assign it to a human-readable semester
     term = Optional(int)
 
     # entity relationships:
@@ -123,7 +120,6 @@ class DiscordChannel(db.Entity):
     channel_id = PrimaryKey(int, size=64)
     # guild the channel is in
     guild_id = Required(DiscordGuild)
-    # TODO: do we want to store any other data? perhaps some human-readable stuff for confirmation messages?
 
     # entity relationships
     users = Set(User)

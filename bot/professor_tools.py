@@ -131,7 +131,6 @@ class CanvasAnnouncements:
                 )
                 return False
             elif course not in courses:
-                # TODO: "course_id" might be too vauge a number to send, replace with like "course_name" or something that we grab from canvasapi
                 await interaction.response.send_message(
                     f"You must be enrolled in the course to set up announcements! Not enrolled in course: {course_id}",
                     ephemeral=True,
@@ -174,8 +173,6 @@ class CanvasAnnouncements:
 
         # grab the courses the user is in
         courses = self.bot.backend.get_courses_by_user(interaction.user.id)
-
-        # TODO: do some kind of sorting? filter by what the user has currently typed?
 
         # list them as options
         for course in courses:
@@ -246,8 +243,6 @@ class CanvasAnnouncements:
 
         # grab the courses the user is in
         courses = self.bot.backend.get_courses_by_user(interaction.user.id)
-
-        # TODO: do some kind of sorting? filter by what the user has currently typed?
 
         # list them as options
         for course in courses:
