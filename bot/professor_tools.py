@@ -3,7 +3,7 @@ import asyncio
 import os
 from canvasapi import Canvas
 import discord
-from discord import Poll, TextChannel, app_commands
+from discord import Poll, app_commands
 from discord.ext import tasks
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, List, Mapping, Optional, TYPE_CHECKING
@@ -12,6 +12,7 @@ from pony.orm import db_session
 import httpx
 
 from backend.backend import BackendConnection
+from bot.student_tools import format_announcement, parse_canvas_date
 
 if TYPE_CHECKING:
     from bot.bot import NudgeBot
@@ -32,18 +33,20 @@ class CanvasAnnouncements:
         remove_command.autocomplete("course_id")(self.remove_autocomplete)
 
     def start_polling(self):
-        pass #TODO: docstring
+        """Starts the loop that will continually poll Canvas for new Announcements forever.
+        Called separately from the init() function so it doesn't spin up in unit tests.
+        """
 
         poller = AnnouncementsPoller(self.bot.backend, self.send_announcement)
 
         @tasks.loop(minutes=max(float(os.environ["ANNOUNCEMENT_POLL_MINUTES"]), 0.5))
         async def polling_loop() -> None:
-            #TODO: docstring
             await poller.run_once()
 
         @polling_loop.before_loop
         async def before_reminder_loop() -> None:
-            #TODO: docstring
+            """Pre-loop hook that waits until the Discord bot client is connected and logged in.
+            """
             await self.bot.wait_until_ready()
             polling_loop.change_interval(minutes=max(float(os.environ["ANNOUNCEMENT_POLL_MINUTES"]), 0.5))
 
@@ -51,18 +54,36 @@ class CanvasAnnouncements:
         polling_loop.start()
 
     #TODO: does this have to be async or not?
-    async def send_announcement(self, channel_id: int, announcement: str):
-        #TODO: docstring
+    async def send_announcement(self, channel_id: int, text: str) -> bool:
+        """Sends an announcement as a Discord message in the given channel.
+        Does no significant input validation, and sends straight to the server,
+        potentially pinging @everyone. BE CAREFUL USING THIS!
 
-        print("send_announcement call")
+        :param channel_id: Discord Snowflake ID of the channel to send the message in
+        :type channel_id: int
+        :param text: Content of the message (supports Markdown)
+        :type text: str
+        :return: Whether or not the send succeeded
+        :rtype: bool
+        """
 
         channel = self.bot.get_channel(channel_id)
 
-        if channel is not None and channel.type is TextChannel:
-            #TODO: probably some more checks we need and want to do here
+        if channel is None:
+            return False
 
-            print("SENDING DISCORD MESSAGE")
-            await channel.send(announcement)
+        if channel is not None:
+            #TODO: probably some more checks we need and want to do here (channel type, perms, etc.)
+
+            try:
+                await channel.send(text, suppress_embeds=True)
+            except:
+                #TODO: log the error message???
+                return False
+            
+            return True
+
+        return False
 
 
     @app_commands.describe(
@@ -305,7 +326,12 @@ class AnnouncementsPoller:
         self.send_announcement = send_announcement
 
     async def run_once(self) -> None:
-        #TODO: docstring
+        """The actual polling logic, to be run at set intervals.
+        Polls Canvas for new announcements, updates the DB, then iterates through the DB 
+        for every announcement, checks if it needs to be sent, and sends it if it does.
+        All config for where it gets sent is done through AnnouncementConfig.
+        """
+
         with db_session:
             for config in self.backend.get_announcement_configs():
                 # get the user who did the configuration, for their access token
@@ -321,24 +347,31 @@ class AnnouncementsPoller:
                 api = Canvas(os.environ["CANVAS_URL"], token)
 
                 # poll for new announcements from the configured course
-                # course = api.get_course(config.course_id)
                 #TODO: use like, the since=config.last_updated option !!! FIXME
-                announcements = list(api.get_announcements([config.course_id]))
+                try:
+                    announcements = list(api.get_announcements([config.course_id]))
+                except:
+                    pass #TODO FIXME need to like, log something here at least !!!
+                    continue
 
                 for announcement in announcements:
-                    # update/create it in the DB
-                    #TODO: we need to find it first, and see if it was already sent, instead of assuming default sent here
-                    db_announcement = self.backend.update_announcement(config.get_pk(), announcement.id, announcement.posts_at, False)
+                    # see if we already know about it
+                    db_announcement = self.backend.get_announcement(config.get_pk(), announcement.id)
 
-                    # see if we need to send a message
-                    if db_announcement.sent is False:
-                        #TODO: need to check if it is the right time to send the announcement
+                    # if we don't already have it, or we haven't sent it yet
+                    if (db_announcement is None) or (db_announcement.sent is False):
+                        # create/update it in the database
+                        # note: the reason we update it if we haven't sent it yet, is in case it has gotten edited, and changed
+                        content = format_announcement(announcement.title, config.course_id, announcement.message, announcement.html_url, config.ping)
+                        db_announcement = self.backend.update_announcement(config.get_pk(), announcement.id, content, parse_canvas_date(announcement.posted_at), False)
 
-                        # send the message TODO FIXME
-                        await self.send_announcement()
+                        # if we haven't sent it, and its time has passed,
+                        if db_announcement.sent is False and (now_utc() - db_announcement.posts_at) > 0:
+                            # send the message
+                            success = await self.send_announcement(config.channel_id, db_announcement.text)
 
-                        # update that we sent the message
-                        self.backend.update_announcement(config.get_pk(), announcement.id, announcement.posts_at, True)
+                            # update that we sent the message
+                            self.backend.update_announcement(config.get_pk(), announcement.id, content, parse_canvas_date(announcement.posted_at), success)
 
                 self.backend.update_announcement_config(config.discord_id, config.course_id, config.channel_id, now_utc())
 
