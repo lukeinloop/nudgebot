@@ -389,7 +389,44 @@ class AnnouncementsPoller:
                 self.backend.update_announcement_config(config.discord_id, config.course_id, config.channel_id, now_utc())
 
 
+"""
+Discord Poll to Canvas Grade (/poll)
 
+A teacher or TA starts a timed poll in a channel. Students press the
+"Participate" button. When the timer runs out, every participant who has
+linked their Canvas account gets the poll's points posted to a Canvas
+assignment, and a summary is posted in the channel.
+
+Security (from our class CWE activity, M9-S3):
+  * CWE-306 / CWE-862 (missing authentication / authorization):
+    /poll only works in servers and is hidden from members without Manage
+    Server. Canvas is also asked if the caller can edit grades in the course
+    before the poll is posted. Only the poll creator can press Retry.
+  * CWE-639 (authorization bypass through user-controlled key):
+    every participant is matched to Canvas with THEIR OWN linked token, so
+    nobody can get points put on someone else's Canvas account.
+  * CWE-20 (improper input validation):
+    Canvas IDs must be plain numbers (so they can't change the API URL), and
+    the question, minutes and points all have limits.
+  * CWE-200 (exposure of sensitive information):
+    Canvas tokens are never printed or sent to Discord, error messages only
+    show the error type, and poll text is posted with mentions turned off.
+  * Tokens only go to https:// Canvas URLs, and every request has a timeout.
+"""
+
+# Limits on user input and output (CWE-20). Discord enforces the same ranges on
+# the slash command options, and ParticipationPoll.create() checks them again.
+MAX_MINUTES = 120
+MIN_POINTS = 0.1
+MAX_POINTS = 1000.0
+MAX_QUESTION_LENGTH = 300
+MAX_ACTIVE_POLLS_PER_USER = 3
+MAX_LISTED_MENTIONS = 25
+DISCORD_MESSAGE_LIMIT = 2000
+CANVAS_TIMEOUT = 10.0
+RETRY_BUTTON_MINUTES = 60
+# Used when CANVAS_URL isn't set, matching the URL the student tools use.
+DEFAULT_CANVAS_URL = "https://canvas.ou.edu"
 
 def now_utc() -> datetime:
     """Get the current time in UTC."""
