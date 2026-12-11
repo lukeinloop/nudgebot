@@ -71,6 +71,7 @@ class NudgeBot(discord.Client):
 
         # Professor commands
         self.canvas_announcements = CanvasAnnouncements(self)
+        self.canvas_announcements.start_polling()
 
         self.poll_to_canvas_grade = PollToCanvasGrade(self)
         self.poll_to_canvas_grade.setup_poll()

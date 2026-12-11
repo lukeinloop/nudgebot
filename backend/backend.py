@@ -631,7 +631,7 @@ class BackendConnection:
     def get_announcement_configs(self) -> List[AnnouncementConfiguration]:
         #TODO: docstring
 
-        configs = [config for config in AnnouncementConfiguration]
+        configs = [config for config in AnnouncementConfiguration.select()]
 
         #TODO: perform some kind of check on what we return?
 

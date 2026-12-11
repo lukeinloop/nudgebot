@@ -3,7 +3,7 @@ import asyncio
 import os
 from canvasapi import Canvas
 import discord
-from discord import Poll, app_commands
+from discord import Poll, TextChannel, app_commands
 from discord.ext import tasks
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, List, Mapping, Optional, TYPE_CHECKING
@@ -34,9 +34,9 @@ class CanvasAnnouncements:
     def start_polling(self):
         pass #TODO: docstring
 
-        poller = AnnouncementsPoller(self.bot.backend)
+        poller = AnnouncementsPoller(self.bot.backend, self.send_announcement)
 
-        @tasks.loop(minutes=float(os.environ["ANNOUNCEMENT_POLL_MINUTES"]))
+        @tasks.loop(minutes=max(float(os.environ["ANNOUNCEMENT_POLL_MINUTES"]), 0.5))
         async def polling_loop() -> None:
             #TODO: docstring
             await poller.run_once()
@@ -45,9 +45,24 @@ class CanvasAnnouncements:
         async def before_reminder_loop() -> None:
             #TODO: docstring
             await self.bot.wait_until_ready()
-            polling_loop.change_interval(minutes=notify_interval_minutes())
+            polling_loop.change_interval(minutes=max(float(os.environ["ANNOUNCEMENT_POLL_MINUTES"]), 0.5))
 
-            polling_loop.start()
+        self.polling_loop = polling_loop
+        polling_loop.start()
+
+    #TODO: does this have to be async or not?
+    async def send_announcement(self, channel_id: int, announcement: str):
+        #TODO: docstring
+
+        print("send_announcement call")
+
+        channel = self.bot.get_channel(channel_id)
+
+        if channel is not None and channel.type is TextChannel:
+            #TODO: probably some more checks we need and want to do here
+
+            print("SENDING DISCORD MESSAGE")
+            await channel.send(announcement)
 
 
     @app_commands.describe(
@@ -284,7 +299,7 @@ class CanvasAnnouncements:
 
 
 class AnnouncementsPoller:
-    def __init__(self, backend: BackendConnection, send_announcement: Callable[[str], Awaitable[bool]]):
+    def __init__(self, backend: BackendConnection, send_announcement: Callable):
         #TODO: docstring
         self.backend = backend
         self.send_announcement = send_announcement
@@ -303,7 +318,7 @@ class AnnouncementsPoller:
                 token: str = user.access_token
 
                 # make canvasapi object
-                api = Canvas("self", token)
+                api = Canvas(os.environ["CANVAS_URL"], token)
 
                 # poll for new announcements from the configured course
                 # course = api.get_course(config.course_id)
@@ -313,7 +328,7 @@ class AnnouncementsPoller:
                 for announcement in announcements:
                     # update/create it in the DB
                     #TODO: we need to find it first, and see if it was already sent, instead of assuming default sent here
-                    db_announcement = self.backend.update_announcement(config.id, announcement.id, announcement.posts_at, False)
+                    db_announcement = self.backend.update_announcement(config.get_pk(), announcement.id, announcement.posts_at, False)
 
                     # see if we need to send a message
                     if db_announcement.sent is False:
@@ -323,7 +338,7 @@ class AnnouncementsPoller:
                         await self.send_announcement()
 
                         # update that we sent the message
-                        self.backend.update_announcement(config.id, announcement.id, announcement.posts_at, True)
+                        self.backend.update_announcement(config.get_pk(), announcement.id, announcement.posts_at, True)
 
                 self.backend.update_announcement_config(config.discord_id, config.course_id, config.channel_id, now_utc())
 
