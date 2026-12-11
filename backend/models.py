@@ -233,6 +233,9 @@ class Announcement(db.Entity):
     # actual announcement ID
     announcement_id = Required(int)
 
+    # actual content of the announcement
+    text = Required(str, 1000)
+
     # when the announcement will be published / public / visible
     posts_at = Required(datetime)
 
@@ -245,6 +248,7 @@ class Announcement(db.Entity):
             self,
             config_id: int,
             announcement_id: int,
+            text: str,
             posts_at: datetime,
             sent: bool = False,
             **kwargs
@@ -255,6 +259,8 @@ class Announcement(db.Entity):
             :type config_id: int
             :param announcement_id: Canvas ID of this Announcement (not unique across courses)
             :type announcement_id: int
+            :param text: The content of the Announcement
+            :type text: str
             :param posts_at: When the Announcement goes public (since class Announcements are a professor feature, we can see ahead of time)
             :type posts_at: datetime
             :param sent: If the Announcement has been sent or not, defaults to False
@@ -263,6 +269,7 @@ class Announcement(db.Entity):
             super().__init__(
                 config_id=config_id,
                 announcement_id=announcement_id,
+                text=text,
                 posts_at=posts_at,
                 sent=sent,
                 **kwargs

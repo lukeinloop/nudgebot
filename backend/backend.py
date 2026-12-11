@@ -665,6 +665,7 @@ class BackendConnection:
         self,
         config_id: int,
         announcement_id: int,
+        text: str,
         posts_at: datetime,
         sent: bool = False,
         **kwargs
@@ -675,6 +676,8 @@ class BackendConnection:
         :type config_id: int
         :param announcement_id: Canvas ID of this Announcement (not unique across courses)
         :type announcement_id: int
+        :param text: The content of the Announcement
+        :type text: str
         :param posts_at: When the Announcement goes public (since class Announcements are a professor feature, we can see ahead of time)
         :type posts_at: datetime
         :param sent: If the Announcement has been sent or not, defaults to False
@@ -693,12 +696,14 @@ class BackendConnection:
             announcement = Announcement(
                 config_id,
                 announcement_id,
+                text,
                 posts_at,
                 False
             )
 
         # otherwise, update existing values
         else:
+            announcement.text = text
             announcement.posts_at = posts_at
             announcement.sent = sent
 
