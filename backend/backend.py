@@ -237,7 +237,6 @@ class BackendConnection:
         if not isinstance(course_id, int):
             return None
 
-
         course = None
         course = CanvasCourse.get(course_id=course_id)
 
@@ -526,7 +525,7 @@ class BackendConnection:
     ) -> Reminder:
         """Creates a new reminder instance, or updates one if it already exists. The model doesn't have its own ID,
         so they are identified by the unique combination of discord and assignment IDs, as each user cannot set more than
-        one reminder for each assignment. 
+        one reminder for each assignment.
 
         :param discord_id: Discord snowflake ID of the user the reminder is for.
         :type discord_id: int

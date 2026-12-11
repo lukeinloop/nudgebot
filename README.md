@@ -27,12 +27,12 @@ NudgeBot is **not currently intended for production use** and should not be used
  * Canvas API integration
  * Retrieval of Canvas courses
  * SQLite database for user and Canvas info
-### Planned
- * Group project progress tracking
  * Assignment due date reminders
- * Professor tools
+ * Submission status
+ * Canvas announcements to DM
+ * Discord Poll to Canvas Grade
  * Settings customization
- * Additional Canvas course information
+ * and more!
 
 ## Installation
 ### For Users
@@ -72,6 +72,7 @@ TOKEN=discord_bot_token
 GUILD_ID=discord_server_id  
 DB_PATH=path_to_sqlite_database.db/.sqlite
 KEY_PATH=path_to_encryption_key_file_.key
+CANVAS_URL=url_to_insitution_canvas_page (e.g., https://canvas.ou.edu)  
 ```
 Copy the token from the Discord Developer Portal > Applications > NudgeBot > Bot and paste it in for the `TOKEN` environment variable.
 
@@ -187,8 +188,22 @@ NudgeBot currently supports the following slash commands.
 - Users may optionally elect to send a test_alert to ensure email alerts are working properly.
 
 - When a command crashes, the error is logged and emailed to the address in `ALERT_EMAIL`.
+  
+### `/priority_list`
+  
+- Retrieves upcoming assignments from the user's linked Canvas account and ranks them based on assignment importance and deadline urgency.
 
-Additional commands will be documented here as they are implemented.
+- Users can specify the number of days ahead to view assignments, with the default set to 7 days and a maximum of 60 days.
+
+- Users can also filter assignments by a specific course using the optional course parameter.
+
+- Each assignment receives a priority score out of 100, calculated using a weighted combination of assignment point value and deadline urgency. 
+
+- Higher-value assignments receive greater priority, while assignments with closer deadlines are considered more urgent.
+
+- The bot displays the assignment name, course, point value, priority score, due date, and a link to the assignment on Canvas when available.
+
+- Assignments are organized from highest to lowest priority, with earlier deadlines used to break ties between assignments with equal priority scores.
 
 ## Development
 NudgeBot is collaboratively developed as part of a semester long university course. 
@@ -310,10 +325,10 @@ A production implementation would require at least:
 ## Authors and acknowledgment
 Originally written for the CS-3203 Software Engineering class at the University of Oklahoma in Fall 2026.
 
-Group K: Luke Sewell, Janes Le, Daniel Brown.
+Group K:Luke Sewell, Janes Le, Daniel Brown, Jordan DeJarnett, Will Craddock, Thaufinn Altaf.
 
 ## License
-Copyright 2026. All rights reserved. Luke Sewell, Janes Le, Daniel Brown.
+Copyright 2026. All rights reserved. Luke Sewell, Janes Le, Daniel Brown, Jordan DeJarnett, Will Craddock, Thaufinn Altaf.
 
 This repository is publicly available for course related review and collaboration. No open source license is currently granted.
 

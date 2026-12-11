@@ -1,5 +1,3 @@
-# TODO: standard file header
-
 from time import sleep
 import unittest, os, traceback
 

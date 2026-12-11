@@ -6,7 +6,6 @@ Originally written for the CS-3203 Software Engineering class at the University 
 Copyright 2026 Group K: Luke Sewell, Janes Le, Daniel Brown, Jordan DeJarnett, Will Craddock, Thaufinn Altaf. Not open source. All rights reserved.
 """
 
-
 from datetime import datetime
 from pony.orm import (
     Database,
@@ -40,7 +39,7 @@ class User(db.Entity):
     canvas_id = Optional(int, unique=True)
     # canvas access token (generated from canvas settings page)
     access_token = Required(str, unique=True, max_len=72)
-    # role 
+    # role
     role = Optional(str, max_len=20)
 
     # entity relationships (PonyORM requires all relationships to be bi-directionally defined)
