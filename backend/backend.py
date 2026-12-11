@@ -657,6 +657,10 @@ class BackendConnection:
             return False
         else:
             AnnouncementConfiguration.delete(config)
+
+            # need to delete all the announcements tied with it too
+            Announcement.select(config_id=config.get_pk()).delete()
+            
             return True
 
         

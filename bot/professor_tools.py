@@ -354,7 +354,7 @@ class AnnouncementsPoller:
                 try:
                     # might be worth investigating using like, a since= parameter here,
                     # although we are not reading enough announcements for it to matter yet
-                    announcements = list(api.get_announcements([config.course_id]))
+                    announcements = list(api.get_announcements([config.course_id], active_only=True))
                 except:
                     log.info(f"Error encountered retreiving announcements: {traceback.format_exc()}")
                     continue
@@ -371,7 +371,7 @@ class AnnouncementsPoller:
                         db_announcement = self.backend.update_announcement(config.get_pk(), announcement.id, content, parse_canvas_date(announcement.posted_at), False)
 
                         # if we haven't sent it, and its time has passed,
-                        if db_announcement.sent is False and (now_utc() - db_announcement.posts_at) > 0:
+                        if db_announcement.sent is False and (now_utc() - db_announcement.posts_at) > timedelta(seconds=1):
                             # send the message
                             success = await self.send_announcement(config.channel_id, db_announcement.text)
 
