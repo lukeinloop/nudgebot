@@ -9,6 +9,7 @@ from pony.orm import (
     Set,
     db_session,
     set_sql_debug,
+    composite_key,
 )
 
 db = Database()
@@ -264,5 +265,79 @@ class Announcement(db.Entity):
             course_id=course_id,
             channel_id=channel_id,
             ping=ping,
+            **kwargs
+        )
+
+
+class NotificationSetting(db.Entity):
+    """Each user's assignment reminder preferences (see AssignmentReminders in bot/student_tools.py).
+
+    A row is created the first time the user runs /reminders, /announcement_dms or /mute_course.
+    Users without a row get no reminders.
+    """
+
+    # discord snowflake ID of the user (same as User.discord_id)
+    discord_id = PrimaryKey(int, size=64)
+    # whether assignment reminder DMs are on
+    reminders_enabled = Required(bool, default=False)
+    # minutes before the due date to remind, comma separated (ex: "1440,60" = 1 day and 1 hour)
+    lead_times = Required(str, max_len=100, default="1440,60")
+    # whether new Canvas announcements are DMed to the user
+    announcements_enabled = Required(bool, default=False)
+    # only DM announcements posted after this time (UTC)
+    announcements_since = Optional(datetime)
+    # Canvas course IDs the user muted, comma separated
+    muted_courses = Optional(str, max_len=1000, default="")
+
+    updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
+
+    def __init__(self, discord_id: int, **kwargs):
+        """Notification preferences for one user.
+
+        :param discord_id: Discord snowflake of the user (primary key)
+        :type discord_id: int
+        """
+        super().__init__(discord_id=discord_id, **kwargs)
+
+
+class SentNotification(db.Entity):
+    """Every reminder or announcement DM already delivered, so nothing is sent twice.
+
+    Old rows are deleted after 30 days by the reminder loop.
+    """
+
+    # discord snowflake ID of the user the notification was sent to
+    discord_id = Required(int, size=64)
+    # "reminder" or "announcement"
+    kind = Required(str, max_len=20)
+    # what was sent. For reminders this includes the item, its due date and the lead time
+    # (ex: "assignment-55:1796000000:1440"); for announcements it is the Canvas announcement ID
+    item_key = Required(str, max_len=100)
+    # when it was sent (UTC)
+    sent_at = Required(datetime)
+
+    composite_key(discord_id, kind, item_key)
+
+    updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
+
+    def __init__(
+        self, discord_id: int, kind: str, item_key: str, sent_at: datetime, **kwargs
+    ):
+        """A notification that was delivered.
+
+        :param discord_id: Discord snowflake of the user it was sent to.
+        :type discord_id: int
+        :param kind: "reminder" or "announcement"
+        :type kind: str
+        :param item_key: Identifies what was sent.
+        :type item_key: str
+        :param sent_at: When it was sent (UTC).
+        :type sent_at: datetime
+        """
+        super().__init__(
+            discord_id=discord_id,
+            kind=kind,
+            item_key=item_key,
+            sent_at=sent_at,
             **kwargs
         )
