@@ -1299,7 +1299,7 @@ class SubmissionStatus:
             # Send in several messages if the list is too long for one, as an
             # ephemeral discord message that only the user can see
             for message in self.split_message(message_lines):
-                await interaction.followup.send(message, ephemeral=True)
+                await interaction.followup.send(message, ephemeral=True, suppress_embeds=True)
 
         # Error handling
 

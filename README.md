@@ -205,6 +205,15 @@ NudgeBot currently supports the following slash commands.
 
 - Assignments are organized from highest to lowest priority, with earlier deadlines used to break ties between assignments with equal priority scores.
 
+### `/setup_announcements`
+ - Configures Canvas Announcements to be sent from a particular course in a particular channel  
+  **NOTE**: must be a professor to configure this
+
+ - The bot will continually poll Canvas for new Announcements, and send them as they come. No more getting an email notification that class is cancelled 15 minutes after you've already been sitting there!
+
+### `/remove_announcements`
+ - Stops Canvas Announcements from being sent in the given Discord channel.
+
 ## Development
 NudgeBot is collaboratively developed as part of a semester long university course. 
   
@@ -325,7 +334,7 @@ A production implementation would require at least:
 ## Authors and acknowledgment
 Originally written for the CS-3203 Software Engineering class at the University of Oklahoma in Fall 2026.
 
-Group K:Luke Sewell, Janes Le, Daniel Brown, Jordan DeJarnett, Will Craddock, Thaufinn Altaf.
+Group K: Luke Sewell, Janes Le, Daniel Brown, Jordan DeJarnett, Will Craddock, Thaufinn Altaf.
 
 ## License
 Copyright 2026. All rights reserved. Luke Sewell, Janes Le, Daniel Brown, Jordan DeJarnett, Will Craddock, Thaufinn Altaf.

@@ -55,25 +55,6 @@ class TestModelsLite(unittest.TestCase):
             self.fail(f"An exception occured: {traceback.format_exc()}")
 
     @db_session
-    def test_guild(self):
-        try:
-            guild = DiscordGuild(guild_id=986234)
-
-        except Exception:
-            self.fail(f"An exception occured: {traceback.format_exc()}")
-
-    @db_session
-    def test_channel(self):
-        try:
-            guild_id = 986234
-            channel_id = 23498987
-            guild = DiscordGuild(guild_id=guild_id)
-            channel = DiscordChannel(guild_id=guild_id, channel_id=channel_id)
-
-        except Exception:
-            self.fail(f"An exception occured: {traceback.format_exc()}")
-
-    @db_session
     def test_assignment(self):
         try:
             course_id = 676767
@@ -106,12 +87,10 @@ class TestModelsLite(unittest.TestCase):
             course = CanvasCourse(
                 course_id=course_id, name="Test Course 23 idk", code="CS 3203", term=67
             )
-            guild = DiscordGuild(guild_id=guild_id)
-            channel = DiscordChannel(guild_id=guild_id, channel_id=channel_id)
 
-            announcement = Announcement(
-                discord_id=discord_id, course_id=course_id, channel_id=channel_id
-            )
+            announcement_config = AnnouncementConfiguration(discord_id=discord_id, course_id=course_id, channel_id=channel_id, ping=True)
+
+            announcement = Announcement(announcement_config.get_pk(), 12345, "this is an announcement", datetime.now(), False)
 
         except Exception:
             self.fail(f"An exception occured: {traceback.format_exc()}")

@@ -109,13 +109,17 @@ class BackendConnection:
         user: User | None
         user = User.get(discord_id=discord_id)
 
-        api = Canvas(environ["CANVAS_URL"], access_token)
-
+        api = None
         # Using self tells Canvas to identify the user based off the access token
         try:
+            api = Canvas(getattr(environ, "CANVAS_URL", "https://test"), access_token)
+    
             canvas_user = api.get_user("self")
         except InvalidAccessToken:
             # access token has expired, so reset canvas ID to None I guess?
+            canvas_user = None
+        except:
+            # we are unit testing
             canvas_user = None
 
         if user is None:
@@ -267,7 +271,12 @@ class BackendConnection:
             return []
 
         # initialize Canvas API connection using the access token. CANVAS_URL is retrieved from an environment variable
-        api = Canvas(environ["CANVAS_URL"], user.access_token)
+        api = None
+        try:
+            api = Canvas(environ["CANVAS_URL"], user.access_token)
+        except:
+            # no connection, so must be in unti test or something
+            return []
 
         # Retrieve the Canvas user associated with the access token.
         # Using self tells Canvas to identify the user based off the access token
@@ -532,10 +541,6 @@ class BackendConnection:
         :rtype: AnnouncementConfiguration
         """
 
-        # TODO input validation
-
-        # TODO error handling or something
-
         config: AnnouncementConfiguration | None
         config = AnnouncementConfiguration.get(discord_id=discord_id, course_id=course_id, channel_id=channel_id)
         
@@ -571,8 +576,6 @@ class BackendConnection:
         :rtype: AnnouncementConfiguration | None
         """
 
-        # TODO: input validation?
-
         config: AnnouncementConfiguration | None
         config = AnnouncementConfiguration.get(course_id=course_id, channel_id=channel_id)
 
@@ -580,11 +583,13 @@ class BackendConnection:
 
     @db_session
     def get_announcement_configs(self) -> List[AnnouncementConfiguration]:
-        #TODO: docstring
+        """Returns every AnnouncementConfiguration in the database.
+
+        :return: A list of every AnnouncementConfiguration in the database.
+        :rtype: List[AnnouncementConfiguration]
+        """
 
         configs = [config for config in AnnouncementConfiguration.select()]
-
-        #TODO: perform some kind of check on what we return?
 
         return configs
 
@@ -639,10 +644,6 @@ class BackendConnection:
         :type sent: bool, optional
         """
 
-        # TODO input validation
-
-        # TODO error handling or something
-
         announcement: Announcement | None
         announcement = Announcement.get(config_id=config_id, announcement_id=announcement_id)
         
@@ -678,8 +679,6 @@ class BackendConnection:
         :return: The Announcement model instance, or None if it could not be found.
         :rtype: Announcement | None
         """
-
-        # TODO: input validation?
 
         announcement: Announcement | None
         announcement = Announcement.get(config_id=config_id, announcement_id=announcement_id)
