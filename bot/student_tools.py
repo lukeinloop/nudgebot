@@ -1,3 +1,11 @@
+"""
+NudgeBot: Canvas Integration / Discord Bot
+
+Originally written for the CS-3203 Software Engineering class at the University of Oklahoma in Fall 2026.
+
+Copyright 2026 Group K: Luke Sewell, Janes Le, Daniel Brown, Jordan DeJarnett, Will Craddock, Thaufinn Altaf. Not open source. All rights reserved.
+"""
+
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
