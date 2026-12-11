@@ -226,6 +226,47 @@ class AnnouncementConfiguration(db.Entity):
             **kwargs
         )
 
+class Announcement(db.Entity):
+    # AnnouncementConfig associated with this announcement
+    config_id = Required(int)
+
+    # actual announcement ID
+    announcement_id = Required(int)
+
+    # when the announcement will be published / public / visible
+    posts_at = Required(datetime)
+
+    # if we have sent it where it needs to be sent
+    sent = Required(bool, default=False)
+
+    composite_key(config_id, announcement_id)
+
+    def __init__(
+            self,
+            config_id: int,
+            announcement_id: int,
+            posts_at: datetime,
+            sent: bool = False,
+            **kwargs
+        ):
+            """Represents an actual Announcement object from Canvas.
+
+            :param config_id: AnnouncementConfig ID for this Announcement
+            :type config_id: int
+            :param announcement_id: Canvas ID of this Announcement (not unique across courses)
+            :type announcement_id: int
+            :param posts_at: When the Announcement goes public (since class Announcements are a professor feature, we can see ahead of time)
+            :type posts_at: datetime
+            :param sent: If the Announcement has been sent or not, defaults to False
+            :type sent: bool, optional
+            """
+            super().__init__(
+                config_id=config_id,
+                announcement_id=announcement_id,
+                posts_at=posts_at,
+                sent=sent,
+                **kwargs
+            )
 
 class NotificationSetting(db.Entity):
     """Each user's assignment reminder preferences (see AssignmentReminders in bot/student_tools.py).

@@ -223,7 +223,7 @@ class CanvasAnnouncements:
                 return False
 
             else:
-                self.bot.backend.delete_announcement(course_id, channel.id)
+                self.bot.backend.delete_announcement_config(course_id, channel.id)
                 await interaction.response.send_message(
                     f"Announcements will no longer be sent for course: {course_id} and channel: {channel.name}",
                     ephemeral=True,
