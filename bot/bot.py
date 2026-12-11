@@ -8,15 +8,26 @@ Copyright 2026 Group K: Luke Sewell, Janes Le, Daniel Brown. Not open source. Al
 
 # this file was modified from: https://github.com/Rapptz/discord.py/blob/v2.7.1/examples/app_commands/basic.py
 
-from datetime import datetime, timedelta, timezone
-from typing import Optional
+from collections.abc import Callable
+from datetime import datetime, timezone
 
 import discord
 from discord import app_commands
+
 import httpx
 
-from database.backend import DBHandler
-from canvas.assignments import submission_status
+from backend.backend import BackendConnection
+
+from bot.student_tools import (
+    AssignmentReminders,
+    AssignmentPriorityList,
+    SubmissionStatus,
+)
+
+from bot.professor_tools import (
+    CanvasAnnouncements,
+    PollToCanvasGrade,
+)
 
 
 class NudgeBot(discord.Client):
@@ -39,7 +50,7 @@ class NudgeBot(discord.Client):
         super().__init__(intents=intents)
 
         self.guild_id: discord.Object
-        self.db: DBHandler
+        self.backend: BackendConnection
 
         self.tree = app_commands.CommandTree(self)
 
@@ -50,15 +61,39 @@ class NudgeBot(discord.Client):
         If a guild ID has been configured global application commands
         are copied to that guild.
         """
+
+        # Student commands
+        self.assignment_reminders = AssignmentReminders(self)
+        self.assignment_reminders.register_commands()
+
+        self.assignment_priority_list = AssignmentPriorityList(self)
+        self.submission_status = SubmissionStatus(self)
+
+        # Professor commands
+        self.canvas_announcements = CanvasAnnouncements(self)
+
+        self.poll_to_canvas_grade = PollToCanvasGrade(self)
+        self.poll_to_canvas_grade.setup_poll()
+
         if self.guild_id is None:
+            await self.tree.sync()
             return
+
+        # TODO: temporary, this should really be in like, an on_guild_join() event or something
+        self.backend.create_guild(self.guild_id.id)
 
         # This copies the global commands over to your guild.
         self.tree.copy_global_to(guild=self.guild_id)
         await self.tree.sync(guild=self.guild_id)
 
+    async def poll_for_announcements(self):
+        # TODO figure out how we're going to do this
+        pass
 
-intents = discord.Intents(guilds=True, messages=True, members=True, message_content=True)
+
+intents = discord.Intents(
+    guilds=True, messages=True, members=True, message_content=True
+)
 client = NudgeBot(intents=intents)
 
 
@@ -91,17 +126,39 @@ async def link(interaction: discord.Interaction):
     """
 
     # Ask for API token in DMs so there is no risk of it being exposed in a server
-    if interaction.user.dm_channel is None:
-        await interaction.user.create_dm()
+    await interaction.response.defer(ephemeral=True)
+    try:
+        # Create a DM channel if one doesn't already exist.
+        dm_channel = interaction.user.dm_channel
 
-    assert interaction.user.dm_channel is not None
-    await interaction.user.dm_channel.send(
-        f"""Go to your canvas settings and generate a new Access Token. Copy and paste the Access Token below and send it."""
-    )
+        if dm_channel is None:
+            dm_channel = await interaction.user.create_dm()
 
-    await interaction.response.send_message(
-        "Please check your DMs for further instructions!", ephemeral=True
-    )
+        # Send Canvas instructions.
+        await dm_channel.send(
+            "Go to your Canvas settings and generate a new "
+            "Access Token. Copy and paste the Access Token below "
+            "and send it."
+        )
+
+        # Let the user know everything worked.
+        await interaction.followup.send(
+            "Please check your DMs for further instructions!", ephemeral=True
+        )
+
+    except discord.Forbidden:
+        await interaction.followup.send(
+            "I couldn't send you a DM! Please enable direct "
+            "messages from server members and try again.",
+            ephemeral=True,
+        )
+
+    except discord.HTTPException:
+        await interaction.followup.send(
+            "Something went wrong communicating with Discord. "
+            "Please try again later.",
+            ephemeral=True,
+        )
 
 
 # Courses command to get course list
@@ -120,431 +177,23 @@ async def courses(interaction: discord.Interaction):
     """
     await interaction.response.defer(ephemeral=True)
 
-    api_key = await client.db.get_api_key(interaction.user.id)
+    # TODO this entire function (the courses command) might need an @db_session decorator too?
+    courses = client.backend.get_courses_by_user(interaction.user.id)
 
-    if not api_key:
+    if len(courses) == 0:
         await interaction.followup.send(
-            "You haven't linked your Canvas account yet. Use /link to get started.",
+            "No active courses found. Have you linked your Canvas account yet?",
             ephemeral=True,
         )
         return
 
-    url = "https://canvas.ou.edu/api/v1/courses"
-    headers = {"Authorization": f"Bearer {api_key}"}
-    params: dict[str, str | int] = {
-    "per_page": 20,
-    "enrollment_state": "active"
-}
+    message_lines = []
+    for course in courses:
+        message_lines.append(f"• **{course.name}** (ID: `{course.code}`)")
 
-    try:
-        # async client since discord.py is asynchronous
-        async with httpx.AsyncClient() as http_client:
-            response = await http_client.get(url, headers=headers, params=params)
-            response.raise_for_status()
-            courses_data = response.json()
+    # Send the finalized list
+    await interaction.followup.send("\n".join(message_lines), ephemeral=True)
 
-        if not courses_data:
-            await interaction.followup.send("No active courses found.", ephemeral=True)
-            return
-
-        message_lines = []
-        for course in courses_data:
-            course_name = course.get("name") or course.get(
-                "course_code", "Unnamed Course"
-            )
-            message_lines.append(f"• **{course_name}** (ID: `{course.get('id')}`)")
-
-        # Send the finalized list
-        await interaction.followup.send("\n".join(message_lines), ephemeral=True)
-
-    except httpx.HTTPStatusError as e:
-        await interaction.followup.send(
-            f"Failed to retrieve courses. Canvas API returned error status: {e.response.status_code}",
-            ephemeral=True,
-        )
-    except Exception:
-        await interaction.followup.send("An unexpected error occurred.", ephemeral=True)
-
-# Assignments command to get upcoming Canvas assignments
-@client.tree.command()
-@app_commands.describe(days="Number of days ahead to show assignments",
-                       course="Course name to filter assignments by",
-)
-async def assignments(
-    interaction: discord.Interaction,
-    days: app_commands.Range[int, 1, 60] = 7,
-    course: Optional[str] = None,
-):
-    """
-    Retrieve and display the user's upcoming Canvas assignments.
-
-    The user's stored Canvas API key is used to retrieve upcoming
-    assignments from Canvas. Assignments are filtered by the specified
-    number of days and can optionally be filtered by course.
-
-    :param interaction: The Discord interaction that triggered the command.
-    :type interaction: discord.Interaction
-    :param days: Number of days ahead to show upcoming assignments.
-    :type days: int
-    :param course: Optional course name used to filter assignments.
-    :type course: str | None
-    """
-
-    await interaction.response.defer(ephemeral=True)
-
-    # Get the user's Canvas API key
-    api_key = await client.db.get_api_key(interaction.user.id)
-
-    if not api_key:
-        await interaction.followup.send(
-            "You haven't linked your Canvas account yet. Use /link to get started.",
-            ephemeral=True,
-        )
-        return
-
-    url = "https://canvas.ou.edu/api/v1/users/self/upcoming_events"
-    headers = {"Authorization": f"Bearer {api_key}"}
-
-    courses_url = "https://canvas.ou.edu/api/v1/courses"
-    courses_params: httpx.QueryParams = httpx.QueryParams({
-    "per_page": "100",
-    "enrollment_state": "active",
-    })
-
-    try:
-        async with httpx.AsyncClient() as http_client:
-            # Get upcoming assignments
-            response = await http_client.get(url, headers=headers)
-            response.raise_for_status()
-            events = response.json()
-
-            # Get active courses
-            courses_response = await http_client.get(
-                courses_url,
-                headers=headers,
-                params=courses_params,
-            )
-            courses_response.raise_for_status()
-            courses_data = courses_response.json()
-
-            course_names = {}
-
-        for canvas_course in courses_data:
-            course_id = canvas_course.get("id")
-            course_name = canvas_course.get("name") or canvas_course.get(
-                "course_code", "Unnamed Course"
-            )
-
-            course_names[course_id] = course_name
-
-        now = datetime.now(timezone.utc)
-        end_date = now + timedelta(days=days)
-
-        upcoming_assignments = []
-
-        for event in events:
-            if event.get("type") != "assignment":
-                continue
-
-            assignment = event.get("assignment")
-
-            if not assignment:
-                continue
-
-            due_at = assignment.get("due_at")
-
-            if not due_at:
-                continue
-
-            due_date = datetime.fromisoformat(
-                due_at.replace("Z", "+00:00")
-            )
-
-            if not (now <= due_date <= end_date):
-                continue
-
-            course_id = assignment.get("course_id")
-            course_name = course_names.get(course_id, "Unknown Course")
-
-            # If the user selected a course, only include matching assignments
-            if course and course.lower() not in course_name.lower():
-                continue
-
-            upcoming_assignments.append(
-                (due_date, assignment, course_name)
-            )
-
-        upcoming_assignments.sort(key=lambda item: item[0])
-
-        if not upcoming_assignments:
-            await interaction.followup.send(
-                f"No assignments due in the next {days} days.",
-                ephemeral=True,
-            )
-            return
-
-        if course:
-            heading = f"**Upcoming {course} assignments - next {days} days**\n"
-        else: 
-            heading = f"**Upcoming assignments - next {days} days**\n"
-
-        message_lines = [heading]
-
-        for due_date, assignment, course_name in upcoming_assignments:
-            name = assignment.get("name", "Unnamed Assignment")
-            assignment_url = assignment.get("html_url")
-
-            timestamp = int(due_date.timestamp())
-
-            message_lines.append(
-                f"**{name}**\n"
-                f"Course: `{course_name}`\n"
-                f"Due: <t:{timestamp}:F> (<t:{timestamp}:R>)\n"
-                f"[Open in Canvas]({assignment_url})"
-            )
-
-        message_lines.append("THIS IS A TEST MESSAGE FOR THE ASSIGNMENT!")
-        await interaction.followup.send(
-            "\n\n".join(message_lines),
-            ephemeral=True,
-        )
-
-    except httpx.HTTPStatusError as e:
-        await interaction.followup.send(
-            f"Failed to retrieve assignments. "
-            f"Canvas API returned error status: {e.response.status_code}",
-            ephemeral=True,
-        )
-
-    except Exception as e:
-        print(f"Assignments error: {e}")
-
-        await interaction.followup.send(
-            "An unexpected error occurred while retrieving assignments.",
-            ephemeral=True,
-        )
-
-# Submissions command to show whether assignments were submitted, late, or missing
-@client.tree.command()
-@app_commands.describe(
-    days="Number of days before and after today to check",
-    course="Course name to filter assignments by",
-)
-async def sub_missions(
-    interaction: discord.Interaction,
-    days: app_commands.Range[int, 1, 60] = 7,
-    course: Optional[str] = None,
-):
-    """
-    Show the submission status of the user's recent and upcoming assignments.
-
-    Assignments due within the given number of days before or after today
-    are checked. Each one is labeled as submitted, submitted late, or not
-    submitted using submission_status().
-
-    :param interaction: The Discord interaction that triggered the command.
-    :type interaction: discord.Interaction
-    :param days: Number of days before and after today to check.
-    :type days: int
-    :param course: Optional course name used to filter assignments.
-    :type course: str | None
-    """
-    await interaction.response.defer(ephemeral=True)
-
-    api_key = await client.db.get_api_key(interaction.user.id)
-
-    if not api_key:
-        await interaction.followup.send(
-            "You haven't linked your Canvas account yet. Use /link to get started.",
-            ephemeral=True,
-        )
-        return
-
-    headers = {"Authorization": f"Bearer {api_key}"}
-    courses_url = "https://canvas.ou.edu/api/v1/courses"
-    courses_params: dict[str, str] = {
-        "per_page": "100",
-        "enrollment_state": "active",
-    }
-    assignment_params: dict[str, str] = {
-        "per_page": "100",
-        "include[]": "submission",
-    }
-
-    try:
-        now = datetime.now(timezone.utc)
-        start_date = now - timedelta(days=days)
-        end_date = now + timedelta(days=days)
-
-        results: list[tuple[datetime, str, str, str, str]] = []
-
-        async with httpx.AsyncClient() as http_client:
-            courses_response = await http_client.get(
-                courses_url, headers=headers, params=courses_params
-            )
-            courses_response.raise_for_status()
-
-            for canvas_course in courses_response.json():
-                course_name = canvas_course.get("name") or canvas_course.get(
-                    "course_code", "Unnamed Course"
-                )
-
-                # If the user selected a course, only check matching courses
-                if course and course.lower() not in course_name.lower():
-                    continue
-
-                assignments_response = await http_client.get(
-                    f"{courses_url}/{canvas_course.get('id')}/assignments",
-                    headers=headers,
-                    params=assignment_params,
-                )
-                assignments_response.raise_for_status()
-
-                for assignment in assignments_response.json():
-                    due_at = assignment.get("due_at")
-
-                    if not due_at:
-                        continue
-
-                    due_date = datetime.fromisoformat(due_at.replace("Z", "+00:00"))
-
-                    if not (start_date <= due_date <= end_date):
-                        continue
-
-                    submission = assignment.get("submission") or {}
-                    submitted_at = submission.get("submitted_at")
-
-                    submitted_date: Optional[datetime] = None
-                    if submitted_at:
-                        submitted_date = datetime.fromisoformat(
-                            submitted_at.replace("Z", "+00:00")
-                        )
-
-                    status = submission_status(
-                        {"due": due_date, "submitted_at": submitted_date}
-                    )
-
-                    if status == "submitted":
-                        label = "Submitted"
-                    elif status == "late":
-                        label = "Submitted late"
-                    elif due_date < now:
-                        label = "Missing (past due)"
-                    else:
-                        label = "Not submitted yet"
-
-                    results.append(
-                        (
-                            due_date,
-                            assignment.get("name", "Unnamed Assignment"),
-                            course_name,
-                            label,
-                            assignment.get("html_url"),
-                        )
-                    )
-
-        results.sort(key=lambda item: item[0])
-
-        if not results:
-            await interaction.followup.send(
-                f"No assignments due within {days} days of today.",
-                ephemeral=True,
-            )
-            return
-
-        message_lines = [f"**Submission status - {days} days before and after today**\n"]
-
-        for due_date, name, course_name, label, assignment_url in results:
-            timestamp = int(due_date.timestamp())
-
-            message_lines.append(
-                f"**{name}**\n"
-                f"Course: `{course_name}`\n"
-                f"Due: <t:{timestamp}:F> (<t:{timestamp}:R>)\n"
-                f"Status: **{label}**\n"
-                f"[Open in Canvas]({assignment_url})"
-            )
-
-        await interaction.followup.send("\n\n".join(message_lines), ephemeral=True)
-
-    except httpx.HTTPStatusError as e:
-        await interaction.followup.send(
-            f"Failed to retrieve submissions. "
-            f"Canvas API returned error status: {e.response.status_code}",
-            ephemeral=True,
-        )
-
-    except Exception as e:
-        print(f"Submissions error: {e}")
-
-        await interaction.followup.send(
-            "An unexpected error occurred while retrieving submissions.",
-            ephemeral=True,
-        )
-
-# Autocomplete function for assigments command
-@assignments.autocomplete("course")
-async def assignments_course_autocomplete(
-    interaction: discord.Interaction,
-    current: str,
-) -> list[app_commands.Choice[str]]:
-    """
-    Provide course name suggestions for the assignments command.
-
-    Retrieves the user's active Canvas courses and filters the course
-    names based on the text currently entered by the user.
-
-    :param interaction: The Discord interaction that triggered the autocomplete.
-    :type interaction: discord.Interaction
-    :param current: The current text entered in the course option.
-    :type current: str
-    :return: A list of matching Canvas course choices.
-    :rtype: list[app_commands.Choice[str]]
-    """
-    api_key = await client.db.get_api_key(interaction.user.id)
-
-    if not api_key:
-        return []
-
-    url = "https://canvas.ou.edu/api/v1/courses"
-    headers = {"Authorization": f"Bearer {api_key}"}
-    params: dict[str, str] = {
-    "per_page": "100",
-    "enrollment_state": "active",
-    }
-
-    try:
-        async with httpx.AsyncClient() as http_client:
-            response = await http_client.get(
-                url,
-                headers=headers,
-                params=params,
-            )
-            response.raise_for_status()
-            courses_data = response.json()
-
-        choices = []
-
-        for canvas_course in courses_data:
-            course_name = canvas_course.get("name") or canvas_course.get(
-                "course_code", "Unnamed Course"
-            )
-
-            if current.lower() in course_name.lower():
-                choices.append(
-                    app_commands.Choice(
-                        name=course_name[:100],
-                        value=course_name,
-                    )
-                )
-
-        return choices[:25]
-
-    except Exception as e:
-        print(f"Course autocomplete error: {e}")
-        return []
-
-sub_missions.autocomplete("course")(assignments_course_autocomplete)
 
 # !!! THIS IS ONLY FOR INTERACTING IN DMS !!!
 # !!! EVERYTHING ELSE SHOULD BE HANDLED THROUGH A SLASH COMMAND !!!
@@ -568,14 +217,118 @@ async def on_message(message: discord.Message):
 
     if type(message.channel) == discord.DMChannel:
         # this is someone trying to give us their API token, so store it
-
-        if not await client.db.user_exists(message.author.id):
-            await client.db.create_user(message.author.id, message.author.display_name)
-
-        # replace / update API key
-        await client.db.add_api_key(
-            message.author.id, "https://canvas.ou.edu/", message.content.strip()
-        )
+        client.backend.update_user(message.author.id, message.content.strip())
 
     # otherwise, do nothing
     return
+
+
+def build_help_text(
+    commands: list[
+        app_commands.Command | app_commands.Group | app_commands.ContextMenu
+    ],
+) -> str:
+    """
+    Build the message shown by /help.
+
+    Every slash command is listed alphabetically with its description,
+    so new commands show up automatically. Commands that are hidden from
+    regular members by default are marked as admin-only.
+
+    :param commands: The commands registered on the bot's command tree.
+    :type commands: list[app_commands.Command | app_commands.Group | app_commands.ContextMenu]
+    :return: The help message text.
+    :rtype: str
+    """
+    lines = ["**NudgeBot commands**"]
+    for command in sorted(commands, key=lambda c: c.name):
+        # context menu commands (right-click) have no description, skip them
+        if isinstance(command, app_commands.ContextMenu):
+            continue
+        line = f"`/{command.name}` - {command.description}"
+        if command.default_permissions is not None:
+            line += " *(admins only)*"
+        lines.append(line)
+    lines.append("")
+    lines.append("New here? Start with `/link` to connect your Canvas account.")
+    return "\n".join(lines)
+
+
+@client.tree.command(name="help")
+async def help_command(interaction: discord.Interaction) -> None:
+    """
+    List every NudgeBot command and what it does.
+
+    :param interaction: The Discord interaction that triggered the command.
+    :type interaction: discord.Interaction
+    """
+    await interaction.response.send_message(
+        build_help_text(client.tree.get_commands()), ephemeral=True
+    )
+
+
+class PerformanceMonitor:
+    """
+    Watch for errors then alert the host by email when one happens,
+    being careful not to spam them with repeated alerts from the same source.
+
+    :param host_email: Address that receives the alerts.
+    :type host_email: str
+    :param send_email: Function that sends an email, called as send_email(to, body).
+    :type send_email: Callable[[str, str], None]
+    :param alert_cooldown: Seconds before another email is sent for the same source.
+    :type alert_cooldown: float
+    """
+
+    def __init__(
+        self,
+        host_email: str,
+        send_email: Callable[[str, str], None],
+        alert_cooldown: float = 600,
+    ) -> None:
+        self.host_email = host_email
+        self.send_email = send_email
+        self.alert_cooldown = alert_cooldown
+        self.error_count = 0
+        self.log: list[str] = []
+        self._last_alert: dict[str, float] = {}
+
+    def send_error_announcement(
+        self, error: Exception, source: str, now: float | None = None
+    ) -> bool:
+        """
+        Log an error and email the host unless the source is in its cooldown.
+
+        A failed email is logged instead of raised, so the bot keeps running,
+        and it does not start the cooldown, so the next error tries again.
+
+        :param error: The exception that occurred.
+        :type error: Exception
+        :param source: Where it happened, e.g. a command name like "/courses".
+        :type source: str
+        :param now: Current time as a Unix timestamp (defaults to the real time).
+        :type now: float | None
+        :return: True if an email was sent, False otherwise.
+        :rtype: bool
+        """
+        if now is None:
+            now = datetime.now(timezone.utc).timestamp()
+
+        self.error_count += 1
+        when = datetime.fromtimestamp(now, timezone.utc).isoformat()
+        details = f"{type(error).__name__} in {source} at {when}: {error}"
+
+        last_alert = self._last_alert.get(source)
+        if last_alert is not None and now - last_alert < self.alert_cooldown:
+            self.log.append(f"SUPPRESSED {details}")
+            return False
+
+        try:
+            self.send_email(self.host_email, f"NudgeBot error\n\n{details}")
+        except Exception as e:
+            self.log.append(f"EMAIL FAILED ({type(e).__name__}) {details}")
+            return False
+
+        self._last_alert[source] = now
+        self.log.append(f"SENT {details}")
+        return True

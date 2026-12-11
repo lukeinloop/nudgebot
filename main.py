@@ -13,14 +13,14 @@ This module loads environment variables, initializes the database,
 configures NudgeBot, and starts NudgeBot
 """
 
-import asyncio
 import os
 
 from dotenv import load_dotenv
 from discord import Object
 
+from backend.backend import BackendConnection
 from bot.bot import client
-from database.backend import DBHandler
+from backend.models import db
 
 
 def main() -> None:
@@ -36,14 +36,16 @@ def main() -> None:
     # automatically grab environment variables from a .env file in the same folder
     load_dotenv()
 
-    # initialize DB
-    db = DBHandler(os.environ["DB_PATH"], os.environ["KEY_PATH"])
-    asyncio.run(db.connect())
-    asyncio.run(db.initialize_db())
+    # initialize the database
+    db.bind(provider="sqlite", filename=os.environ["DB_PATH"], create_db=True)
+    db.generate_mapping(create_tables=True)
+
+    # initialize backend
+    backend = BackendConnection(db)
 
     # initialize bot (after DB so it is guaranteed to be loaded)
     client.guild_id = Object(os.environ["GUILD_ID"])
-    client.db = db
+    client.backend = backend
 
     # start the bot
     client.run(os.environ["TOKEN"])
