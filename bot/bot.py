@@ -74,6 +74,7 @@ class NudgeBot(discord.Client):
 
         # Professor commands
         self.canvas_announcements = CanvasAnnouncements(self)
+        self.canvas_announcements.start_polling()
 
         self.poll_to_canvas_grade = PollToCanvasGrade(self)
         self.poll_to_canvas_grade.setup_poll()
@@ -85,14 +86,9 @@ class NudgeBot(discord.Client):
             await self.tree.sync()
             return
 
-        self.backend.create_guild(self.guild_id.id)
-
         # This copies the global commands over to your guild.
         self.tree.copy_global_to(guild=self.guild_id)
         await self.tree.sync(guild=self.guild_id)
-
-    async def poll_for_announcements(self):
-        pass
 
 
 intents = discord.Intents(

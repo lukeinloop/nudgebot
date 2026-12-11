@@ -337,88 +337,6 @@ class BackendConnection:
         return list(user.courses)
 
     @db_session
-    def create_guild(self, guild_id: int) -> DiscordGuild:
-        """Create a new Discord Guild (server) in the database
-
-        :param guild_id: Discord snowflake ID of the guild (server)
-        :type guild_id: int
-        :return: A new discord guild model instance, or an existing one that matches the guild snowflake.
-        :rtype: DiscordGuild
-        """
-
-        guild: DiscordGuild | None
-        guild = DiscordGuild.get(guild_id=guild_id)
-
-        if guild is None:
-            guild = DiscordGuild(guild_id=guild_id)
-
-        else:
-            # Nothing to update here, really. Leastways I don't think there is
-            pass
-
-        self.db.commit()
-
-        return guild
-
-    @db_session
-    def get_guild(self, guild_id: int) -> DiscordGuild | None:
-        """Get a DiscordGuild model associated with the given guild ID from the database.
-        (A discord guild is commonly referred to as a "server")
-
-        :param guild_id: The Discord snowflake ID of the guild (server).
-        :type guild_id: int
-        :return: The DiscordGuild model with the given ID, or None if one could not be found.
-        :rtype: DiscordGuild | None
-        """
-
-        guild = None
-        guild = DiscordGuild.get(guild_id=guild_id)
-
-        return guild
-
-    # this one is just "create channel" because there is no information that should be updated,
-    @db_session
-    def create_channel(self, channel_id: int, guild_id: int) -> DiscordChannel:
-        """Create a new Discord channel instance in the database.
-
-        :param channel_id: Discord snowflake ID of the channel (unique to that channel)
-        :type channel_id: int
-        :param guild_id: Discord snowflake ID of the guild (server) the channel is in.
-        :type guild_id: int
-        :return: The new channel instance, or an existing one that matches the snowflake ID.
-        :rtype: DiscordChannel
-        """
-
-        channel: DiscordChannel | None
-        channel = DiscordChannel.get(channel_id=channel_id)
-
-        if channel is None:
-            channel = DiscordChannel(channel_id=channel_id, guild_id=guild_id)
-
-        else:
-            pass
-
-        self.db.commit()
-
-        return channel
-
-    @db_session
-    def get_channel(self, channel_id: int) -> DiscordChannel | None:
-        """Get the DiscordChannel instance for the given channel ID. Discord channels have unique
-        snowflake identifiers, so there *should* be no risk of collision.
-
-        :param channel_id: The Discord snowflake ID of the channel.
-        :type channel_id: int
-        :return: The DiscordChannel model associated with the channel, or None if there isn't one.
-        :rtype: DiscordChannel | None
-        """
-
-        channel = None
-        channel = DiscordChannel.get(channel_id=channel_id)
-
-        return channel
-
-    @db_session
     def update_assignment(
         self,
         assignment_id: int,
@@ -590,14 +508,14 @@ class BackendConnection:
         return reminder
 
     @db_session
-    def update_announcement(
+    def update_announcement_config(
         self,
         discord_id: int,
         course_id: int,
         channel_id: int,
         last_checked: datetime | None,
         ping: bool = False,
-    ) -> Announcement:
+    ) -> AnnouncementConfiguration:
         """Setup a new discord channel to send announcements in, or update one if it exists
 
         :param discord_id: Discord snowflake ID of the user setting up the announcements.
@@ -610,16 +528,20 @@ class BackendConnection:
         :type last_checked: datetime | None
         :param ping: Whether to @everyone when sending an announcement in the channel, defaults to False
         :type ping: bool, optional
-        :return: The new or updated Announcement model instance.
-        :rtype: Announcement
+        :return: The new or updated AnnouncementConfiguration model instance.
+        :rtype: AnnouncementConfiguration
         """
 
-        announcement: Announcement | None
-        announcement = Announcement.get(discord_id=discord_id, course_id=course_id)
+        # TODO input validation
 
+        # TODO error handling or something
+
+        config: AnnouncementConfiguration | None
+        config = AnnouncementConfiguration.get(discord_id=discord_id, course_id=course_id, channel_id=channel_id)
+        
         # make a new one if it doesn't exist
-        if announcement is None:
-            announcement = Announcement(
+        if config is None:
+            config = AnnouncementConfiguration(
                 discord_id=discord_id,
                 course_id=course_id,
                 channel_id=channel_id,
@@ -628,34 +550,47 @@ class BackendConnection:
 
         # otherwise, update existing values
         else:
-            announcement.channel_id = channel_id
-            announcement.last_checked = last_checked
-            announcement.ping = ping
+            config.channel_id = channel_id
+            config.last_checked = last_checked
+            config.ping = ping
 
         self.db.commit()
 
-        return announcement
+        return config
 
     @db_session
-    def get_announcement(self, course_id: int, channel_id: int) -> Announcement | None:
-        """Get an Announcement model representing the configuration for Canvas announcemnets to be send in a Discord channel
+    def get_announcement_config(self, course_id: int, channel_id: int) -> AnnouncementConfiguration | None:
+        """Get an AnnouncementConfiguration model representing the configuration for Canvas announcemnets to be send in a Discord channel
         from the database. Each announcement configuration is uniquely identified by its course ID and the channel it is sent in.
 
         :param course_id: Canvas ID of the course
         :type course_id: int
         :param channel_id: Discord snowflake ID of the channel.
         :type channel_id: int
-        :return: An Announcement model if one was found, otherwise None.
-        :rtype: Announcement | None
+        :return: An AnnouncementConfiguration model if one was found, otherwise None.
+        :rtype: AnnouncementConfiguration | None
         """
-        announcement: Announcement | None
-        announcement = Announcement.get(course_id=course_id, channel_id=channel_id)
 
-        return announcement
+        # TODO: input validation?
+
+        config: AnnouncementConfiguration | None
+        config = AnnouncementConfiguration.get(course_id=course_id, channel_id=channel_id)
+
+        return config
 
     @db_session
-    def delete_announcement(self, course_id: int, channel_id: int) -> bool:
-        """Delete the Announcement instance identified by its course ID and channel ID.
+    def get_announcement_configs(self) -> List[AnnouncementConfiguration]:
+        #TODO: docstring
+
+        configs = [config for config in AnnouncementConfiguration.select()]
+
+        #TODO: perform some kind of check on what we return?
+
+        return configs
+
+    @db_session
+    def delete_announcement_config(self, course_id: int, channel_id: int) -> bool:
+        """Delete the AnnouncementConfiguration instance identified by its course ID and channel ID.
         Once deleted, announcements will no longer be polled from that course and sent to
         that Discord channel.
 
@@ -667,13 +602,89 @@ class BackendConnection:
         :rtype: bool
         """
 
-        announcement = self.get_announcement(course_id, channel_id)
+        config = self.get_announcement_config(course_id, channel_id)
 
-        if announcement is None:
+        if config is None:
             return False
         else:
-            Announcement.delete(announcement)
+            AnnouncementConfiguration.delete(config)
+
+            # need to delete all the announcements tied with it too
+            Announcement.select(config_id=config.get_pk()).delete()
+            
             return True
+
+        
+    @db_session
+    def update_announcement(
+        self,
+        config_id: int,
+        announcement_id: int,
+        text: str,
+        posts_at: datetime,
+        sent: bool = False,
+        **kwargs
+        ) -> Announcement:
+        """Updates or creates an Announcement model instance.
+
+        :param config_id: AnnouncementConfig ID for this Announcement
+        :type config_id: int
+        :param announcement_id: Canvas ID of this Announcement (not unique across courses)
+        :type announcement_id: int
+        :param text: The content of the Announcement
+        :type text: str
+        :param posts_at: When the Announcement goes public (since class Announcements are a professor feature, we can see ahead of time)
+        :type posts_at: datetime
+        :param sent: If the Announcement has been sent or not, defaults to False
+        :type sent: bool, optional
+        """
+
+        # TODO input validation
+
+        # TODO error handling or something
+
+        announcement: Announcement | None
+        announcement = Announcement.get(config_id=config_id, announcement_id=announcement_id)
+        
+        # make a new one if it doesn't exist
+        if announcement is None:
+            announcement = Announcement(
+                config_id,
+                announcement_id,
+                text,
+                posts_at,
+                False
+            )
+
+        # otherwise, update existing values
+        else:
+            announcement.text = text
+            announcement.posts_at = posts_at
+            announcement.sent = sent
+
+        self.db.commit()
+
+        return announcement
+
+    @db_session
+    def get_announcement(self, config_id: int, announcement_id: int) -> Announcement | None:
+        """Gets the Announcement associated with the given config and announcement IDs.
+        Note: Announcement IDs are NOT unique across courses.
+
+        :param config_id: ID of the AnnouncementConfiguration for this Announcement.
+        :type config_id: int
+        :param announcement_id: Canvas ID of the Announcement
+        :type announcement_id: int
+        :return: The Announcement model instance, or None if it could not be found.
+        :rtype: Announcement | None
+        """
+
+        # TODO: input validation?
+
+        announcement: Announcement | None
+        announcement = Announcement.get(config_id=config_id, announcement_id=announcement_id)
+
+        return announcement
 
     # === assignment reminder settings (see AssignmentReminders in bot/student_tools.py) ===
 

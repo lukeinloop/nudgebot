@@ -43,11 +43,9 @@ class User(db.Entity):
     role = Optional(str, max_len=20)
 
     # entity relationships (PonyORM requires all relationships to be bi-directionally defined)
-    channels = Set("DiscordChannel")
-
     courses = Set("CanvasCourse")
     reminders = Set("Reminder")
-    announcements = Set("Announcement")
+    # announcements = Set("AnnouncementConfiguration")
 
     updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
 
@@ -74,7 +72,7 @@ class CanvasCourse(db.Entity):
     # entity relationships:
     users = Set(User)
     assignments = Set("Assignment")
-    announcements = Set("Announcement")
+    # announcements = Set("AnnouncementConfiguration")
 
     updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
 
@@ -94,48 +92,6 @@ class CanvasCourse(db.Entity):
         :type term: int
         """
         super().__init__(course_id=course_id, name=name, code=code, term=term, **kwargs)
-
-
-class DiscordGuild(db.Entity):
-    # guild (server) snowflake
-    guild_id = PrimaryKey(int, size=64)
-
-    # entity relationships (no need to have users directly related to guilds, as channels are)
-    channels = Set("DiscordChannel")
-
-    updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
-
-    def __init__(self, guild_id: int, **kwargs):
-        """Model representing a discord guild, or 'server'.
-
-        :param guild_id: Discord snowflake ID of the guild
-        :type guild_id: int
-        """
-        super().__init__(guild_id=guild_id, **kwargs)
-
-
-class DiscordChannel(db.Entity):
-    # channel snowflake
-    channel_id = PrimaryKey(int, size=64)
-    # guild the channel is in
-    guild_id = Required(DiscordGuild)
-
-    # entity relationships
-    users = Set(User)
-    announcements = Set("Announcement")
-
-    updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
-
-    def __init__(self, channel_id: int, guild_id: int, **kwargs):
-        """Model representing a Discord text channel.
-
-        :param channel_id: Discord snowflake ID of the channel
-        :type channel_id: int
-        :param guild_id: Discord snowflake ID of the guild the channel is in
-        :type guild_id: int
-        """
-        super().__init__(channel_id=channel_id, guild_id=guild_id, **kwargs)
-
 
 class Assignment(db.Entity):
     # should be taken from Canvas
@@ -227,13 +183,16 @@ class Reminder(db.Entity):
         )
 
 
-class Announcement(db.Entity):
+class AnnouncementConfiguration(db.Entity):
     # user the announcement is configured for (must be a professor)
-    discord_id = Required(User)
+    discord_id = Required(int, size=64)
     # course the announcement is configured for
-    course_id = Required(CanvasCourse)
+    course_id = Required(int)
     # discord channel to send the announcement in
-    channel_id = Required(DiscordChannel)
+    channel_id = Required(int, size=64)
+
+    # explicit primary key
+    composite_key(discord_id, course_id, channel_id)
 
     # whether to ping (send an "@everyone") or not
     ping = Optional(bool, default=True)
@@ -270,6 +229,54 @@ class Announcement(db.Entity):
             **kwargs
         )
 
+class Announcement(db.Entity):
+    # AnnouncementConfig associated with this announcement
+    config_id = Required(int)
+
+    # actual announcement ID
+    announcement_id = Required(int)
+
+    # actual content of the announcement
+    text = Required(str, 1000)
+
+    # when the announcement will be published / public / visible
+    posts_at = Required(datetime)
+
+    # if we have sent it where it needs to be sent
+    sent = Required(bool, default=False)
+
+    composite_key(config_id, announcement_id)
+
+    def __init__(
+            self,
+            config_id: int,
+            announcement_id: int,
+            text: str,
+            posts_at: datetime,
+            sent: bool = False,
+            **kwargs
+        ):
+            """Represents an actual Announcement object from Canvas.
+
+            :param config_id: AnnouncementConfig ID for this Announcement
+            :type config_id: int
+            :param announcement_id: Canvas ID of this Announcement (not unique across courses)
+            :type announcement_id: int
+            :param text: The content of the Announcement
+            :type text: str
+            :param posts_at: When the Announcement goes public (since class Announcements are a professor feature, we can see ahead of time)
+            :type posts_at: datetime
+            :param sent: If the Announcement has been sent or not, defaults to False
+            :type sent: bool, optional
+            """
+            super().__init__(
+                config_id=config_id,
+                announcement_id=announcement_id,
+                text=text,
+                posts_at=posts_at,
+                sent=sent,
+                **kwargs
+            )
 
 class NotificationSetting(db.Entity):
     """Each user's assignment reminder preferences (see AssignmentReminders in bot/student_tools.py).

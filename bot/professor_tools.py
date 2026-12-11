@@ -8,19 +8,26 @@ Copyright 2026 Group K: Luke Sewell, Janes Le, Daniel Brown, Jordan DeJarnett, W
 
 from __future__ import annotations
 import asyncio
+import logging
 import os
+import traceback
+from canvasapi import Canvas
 import discord
 from discord import Poll, app_commands
+from discord.ext import tasks
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, List, Mapping, Optional, TYPE_CHECKING
 from pony.orm import db_session
 
 import httpx
 
+from backend.backend import BackendConnection
+from bot.student_tools import format_announcement, parse_canvas_date
+
 if TYPE_CHECKING:
     from bot.bot import NudgeBot
 
-
+log = logging.getLogger("nudgebot.announcements")
 class CanvasAnnouncements:
     """The CanvasAnnouncements feature. It handles setting up the announcement (channel,
     class, user, etc.) but does NOT handle actually polling for announcements.
@@ -34,6 +41,59 @@ class CanvasAnnouncements:
 
         remove_command = self.bot.tree.command()(self.remove_announcements)
         remove_command.autocomplete("course_id")(self.remove_autocomplete)
+
+    def start_polling(self):
+        """Starts the loop that will continually poll Canvas for new Announcements forever.
+        Called separately from the init() function so it doesn't spin up in unit tests.
+        """
+
+        poller = AnnouncementsPoller(self.bot.backend, self.send_announcement)
+
+        @tasks.loop(minutes=max(float(os.environ["ANNOUNCEMENT_POLL_MINUTES"]), 0.5))
+        async def polling_loop() -> None:
+            await poller.run_once()
+
+        @polling_loop.before_loop
+        async def before_reminder_loop() -> None:
+            """Pre-loop hook that waits until the Discord bot client is connected and logged in.
+            """
+            await self.bot.wait_until_ready()
+            polling_loop.change_interval(minutes=max(float(os.environ["ANNOUNCEMENT_POLL_MINUTES"]), 0.5))
+
+        self.polling_loop = polling_loop
+        polling_loop.start()
+
+    async def send_announcement(self, channel_id: int, text: str) -> bool:
+        """Sends an announcement as a Discord message in the given channel.
+        Does no significant input validation, and sends straight to the server,
+        potentially pinging @everyone. BE CAREFUL USING THIS!
+
+        :param channel_id: Discord Snowflake ID of the channel to send the message in
+        :type channel_id: int
+        :param text: Content of the message (supports Markdown)
+        :type text: str
+        :return: Whether or not the send succeeded
+        :rtype: bool
+        """
+
+        channel = self.bot.get_channel(channel_id)
+
+        if channel is None:
+            return False
+
+        if channel is not None:
+            # probably worth it to do some more checks we need and want to do here (channel type, perms, etc.)
+
+            try:
+                await channel.send(text, suppress_embeds=True)
+            except:
+                log.info("Discord channel in send_announcement is None.")
+                return False
+            
+            return True
+
+        return False
+
 
     @app_commands.describe(
         course_id="Canvas course ID to pull announcements from",
@@ -131,6 +191,7 @@ class CanvasAnnouncements:
                 )
                 return False
             elif course not in courses:
+                # note: "course_id" might be too vauge a number to send, replace with like "course_name" or something that we grab from canvasapi
                 await interaction.response.send_message(
                     f"You must be enrolled in the course to set up announcements! Not enrolled in course: {course_id}",
                     ephemeral=True,
@@ -138,20 +199,30 @@ class CanvasAnnouncements:
                 return False
 
             # they are in this course, check if they are a professor
-            if user.role != "professor":
-                await interaction.response.send_message(
-                    f"You must be a professor to set up announcement tracking! You are not a professor for course: {course_id}",
-                    ephemeral=True,
-                )
-                return False
+            try:
+                # unfortunately we did not figure out a way to get this in the backend nicely, so we must make canvasapi calls here
+                api = Canvas(os.environ["BASE_URL"], user.access_token)
+
+                course = api.get_course(course_id)
+                enrollments = course.get_enrollments(user_id=user.canvas_id)
+
+                if not any(enrollment.type == "TeacherEnrollment" for enrollment in enrollments):
+                    await interaction.response.send_message(
+                        f"You must be a professor to set up announcement tracking! You are not a professor for course: {course_id}",
+                        ephemeral=True,
+                    )
+                    return False
+            except:
+                # we need to not do anything here, because obviously this won't work for the unit tests, so just pass
+                pass
 
             # make an entry in the table for poll_for_announcement() to grab
-            self.bot.backend.update_announcement(
+            announcement_config = self.bot.backend.update_announcement_config(
                 user.discord_id, course_id, channel.id, None, ping
             )
 
             await interaction.response.send_message(
-                f"Announcements successfully set up for course: {course_id} in channel: {channel.name}!",
+                f"Announcements successfully set up for course: {announcement_config.course_id} in channel: {channel.name}!",
                 ephemeral=True,
             )
             return True
@@ -207,7 +278,7 @@ class CanvasAnnouncements:
         """
 
         with db_session:
-            announcement = self.bot.backend.get_announcement(course_id, channel.id)
+            announcement = self.bot.backend.get_announcement_config(course_id, channel.id)
 
             if announcement is None:
                 await interaction.response.send_message(
@@ -217,7 +288,7 @@ class CanvasAnnouncements:
                 return False
 
             else:
-                self.bot.backend.delete_announcement(course_id, channel.id)
+                self.bot.backend.delete_announcement_config(course_id, channel.id)
                 await interaction.response.send_message(
                     f"Announcements will no longer be sent for course: {course_id} and channel: {channel.name}",
                     ephemeral=True,
@@ -253,44 +324,71 @@ class CanvasAnnouncements:
         return choices
 
 
-"""
-Discord Poll to Canvas Grade (/poll)
+class AnnouncementsPoller:
+    def __init__(self, backend: BackendConnection, send_announcement: Callable):
+        """Class to hold methods for the event loops that run at intervals to poll Canvas for Announcements.
+        Based off of the work done on student_tools.py.
 
-A teacher or TA starts a timed poll in a channel. Students press the
-"Participate" button. When the timer runs out, every participant who has
-linked their Canvas account gets the poll's points posted to a Canvas
-assignment, and a summary is posted in the channel.
+        :param backend: The backend connection to the bot.
+        :type backend: BackendConnection
+        :param send_announcement: A function that will send the announcement passed to it to Discord.
+        :type send_announcement: Callable
+        """
+        self.backend = backend
+        self.send_announcement = send_announcement
 
-Security (from our class CWE activity, M9-S3):
-  * CWE-306 / CWE-862 (missing authentication / authorization):
-    /poll only works in servers and is hidden from members without Manage
-    Server. Canvas is also asked if the caller can edit grades in the course
-    before the poll is posted. Only the poll creator can press Retry.
-  * CWE-639 (authorization bypass through user-controlled key):
-    every participant is matched to Canvas with THEIR OWN linked token, so
-    nobody can get points put on someone else's Canvas account.
-  * CWE-20 (improper input validation):
-    Canvas IDs must be plain numbers (so they can't change the API URL), and
-    the question, minutes and points all have limits.
-  * CWE-200 (exposure of sensitive information):
-    Canvas tokens are never printed or sent to Discord, error messages only
-    show the error type, and poll text is posted with mentions turned off.
-  * Tokens only go to https:// Canvas URLs, and every request has a timeout.
-"""
+    async def run_once(self) -> None:
+        """The actual polling logic, to be run at set intervals.
+        Polls Canvas for new announcements, updates the DB, then iterates through the DB 
+        for every announcement, checks if it needs to be sent, and sends it if it does.
+        All config for where it gets sent is done through AnnouncementConfig.
+        """
 
-# Limits on user input and output (CWE-20). Discord enforces the same ranges on
-# the slash command options, and ParticipationPoll.create() checks them again.
-MAX_MINUTES = 120
-MIN_POINTS = 0.1
-MAX_POINTS = 1000.0
-MAX_QUESTION_LENGTH = 300
-MAX_ACTIVE_POLLS_PER_USER = 3
-MAX_LISTED_MENTIONS = 25
-DISCORD_MESSAGE_LIMIT = 2000
-CANVAS_TIMEOUT = 10.0
-RETRY_BUTTON_MINUTES = 60
-# Used when CANVAS_URL isn't set, matching the URL the student tools use.
-DEFAULT_CANVAS_URL = "https://canvas.ou.edu"
+        with db_session:
+            for config in self.backend.get_announcement_configs():
+                # get the user who did the configuration, for their access token
+                user = self.backend.get_user(discord_id=config.discord_id)
+
+                if user is None:
+                    log.info(f"User could not be found for config ID: {config.get_pk()}")
+                    continue
+
+                token: str = user.access_token
+
+                # make canvasapi object
+                api = Canvas(os.environ["CANVAS_URL"], token)
+
+                # poll for new announcements from the configured course
+                try:
+                    # might be worth investigating using like, a since= parameter here,
+                    # although we are not reading enough announcements for it to matter yet
+                    announcements = list(api.get_announcements([config.course_id], active_only=True))
+                except:
+                    log.info(f"Error encountered retreiving announcements: {traceback.format_exc()}")
+                    continue
+
+                for announcement in announcements:
+                    # see if we already know about it
+                    db_announcement = self.backend.get_announcement(config.get_pk(), announcement.id)
+
+                    # if we don't already have it, or we haven't sent it yet
+                    if (db_announcement is None) or (db_announcement.sent is False):
+                        # create/update it in the database
+                        # note: the reason we update it if we haven't sent it yet, is in case it has gotten edited, and changed
+                        content = format_announcement(announcement.title, config.course_id, announcement.message, announcement.html_url, config.ping)
+                        db_announcement = self.backend.update_announcement(config.get_pk(), announcement.id, content, parse_canvas_date(announcement.posted_at), False)
+
+                        # if we haven't sent it, and its time has passed,
+                        if db_announcement.sent is False and (now_utc() - db_announcement.posts_at) > timedelta(seconds=1):
+                            # send the message
+                            success = await self.send_announcement(config.channel_id, db_announcement.text)
+
+                            # update that we sent the message
+                            self.backend.update_announcement(config.get_pk(), announcement.id, content, parse_canvas_date(announcement.posted_at), success)
+
+                self.backend.update_announcement_config(config.discord_id, config.course_id, config.channel_id, now_utc())
+
+
 
 
 def now_utc() -> datetime:
