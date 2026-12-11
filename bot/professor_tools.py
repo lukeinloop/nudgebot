@@ -4,11 +4,14 @@ import os
 from canvasapi import Canvas
 import discord
 from discord import Poll, app_commands
+from discord.ext import tasks
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, List, Mapping, Optional, TYPE_CHECKING
 from pony.orm import db_session
 
 import httpx
+
+from backend.backend import BackendConnection
 
 if TYPE_CHECKING:
     from bot.bot import NudgeBot
@@ -27,6 +30,25 @@ class CanvasAnnouncements:
 
         remove_command = self.bot.tree.command()(self.remove_announcements)
         remove_command.autocomplete("course_id")(self.remove_autocomplete)
+
+    def start_polling(self):
+        pass #TODO: docstring
+
+        poller = AnnouncementsPoller(self.bot.backend)
+
+        @tasks.loop(minutes=float(os.environ["ANNOUNCEMENT_POLL_MINUTES"]))
+        async def polling_loop() -> None:
+            #TODO: docstring
+            await poller.run_once()
+
+        @polling_loop.before_loop
+        async def before_reminder_loop() -> None:
+            #TODO: docstring
+            await self.bot.wait_until_ready()
+            polling_loop.change_interval(minutes=notify_interval_minutes())
+
+            polling_loop.start()
+
 
     @app_commands.describe(
         course_id="Canvas course ID to pull announcements from",
@@ -259,6 +281,53 @@ class CanvasAnnouncements:
             )
 
         return choices
+
+
+class AnnouncementsPoller:
+    def __init__(self, backend: BackendConnection, send_announcement: Callable[[str], Awaitable[bool]]):
+        #TODO: docstring
+        self.backend = backend
+        self.send_announcement = send_announcement
+
+    async def run_once(self) -> None:
+        #TODO: docstring
+        with db_session:
+            for config in self.backend.get_announcement_configs():
+                # get the user who did the configuration, for their access token
+                user = self.backend.get_user(discord_id=config.discord_id)
+
+                if user is None:
+                    #TODO: log that the user could not be found for given config ID
+                    continue
+
+                token: str = user.access_token
+
+                # make canvasapi object
+                api = Canvas("self", token)
+
+                # poll for new announcements from the configured course
+                # course = api.get_course(config.course_id)
+                #TODO: use like, the since=config.last_updated option !!! FIXME
+                announcements = list(api.get_announcements([config.course_id]))
+
+                for announcement in announcements:
+                    # update/create it in the DB
+                    #TODO: we need to find it first, and see if it was already sent, instead of assuming default sent here
+                    db_announcement = self.backend.update_announcement(config.id, announcement.id, announcement.posts_at, False)
+
+                    # see if we need to send a message
+                    if db_announcement.sent is False:
+                        #TODO: need to check if it is the right time to send the announcement
+
+                        # send the message TODO FIXME
+                        await self.send_announcement()
+
+                        # update that we sent the message
+                        self.backend.update_announcement(config.id, announcement.id, announcement.posts_at, True)
+
+                self.backend.update_announcement_config(config.discord_id, config.course_id, config.channel_id, now_utc())
+
+
 
 
 def now_utc() -> datetime:

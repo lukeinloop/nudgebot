@@ -628,6 +628,16 @@ class BackendConnection:
         return config
 
     @db_session
+    def get_announcement_configs(self) -> List[AnnouncementConfiguration]:
+        #TODO: docstring
+
+        configs = [config for config in AnnouncementConfiguration]
+
+        #TODO: perform some kind of check on what we return?
+
+        return configs
+
+    @db_session
     def delete_announcement_config(self, course_id: int, channel_id: int) -> bool:
         """Delete the AnnouncementConfiguration instance identified by its course ID and channel ID.
         Once deleted, announcements will no longer be polled from that course and sent to
