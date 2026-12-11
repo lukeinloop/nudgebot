@@ -91,7 +91,7 @@ class TestModelsLite(unittest.TestCase):
             announcement_config = AnnouncementConfiguration(discord_id=discord_id, course_id=course_id, channel_id=channel_id, ping=True)
 
             announcement = Announcement(
-                config_id=announcement_config.discord_id,  # See explanation below
+                config_id=announcement_config.discord_id,
                 announcement_id=12345,
                 text="this is an announcement",
                 posts_at=datetime.now(),
