@@ -147,7 +147,6 @@ class TestSetupAnnouncementConfigurations(unittest.TestCase):
             channel.guild = self.fake_discord_server
 
             # setup permissions for each channel
-            # TODO
             channel.permissions_for = permissions_for
 
         self.interaction.guild = self.fake_discord_server
@@ -265,10 +264,6 @@ class TestSetupAnnouncementConfigurations(unittest.TestCase):
         self.assertTrue(
             "announcements successfully set up for course" in self.last_message.lower()
         )
-
-        # TODO: if we have more time, it would be prudent to check that the DB entry in the announcements table is actually there,
-        # with the correct information, but since this is just for the assignment (and tbf the book did say only one assert per test as a guideline),
-        # I don't honestly think it matters that much.
 
     # same as above, but with ping set to False. DB entry should thus only be different by a single column
     def test_setupAnnouncementNoPing(self):

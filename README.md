@@ -27,12 +27,12 @@ NudgeBot is **not currently intended for production use** and should not be used
  * Canvas API integration
  * Retrieval of Canvas courses
  * SQLite database for user and Canvas info
-### Planned
- * Group project progress tracking
  * Assignment due date reminders
- * Professor tools
+ * Submission status
+ * Canvas announcements to DM
+ * Discord Poll to Canvas Grade
  * Settings customization
- * Additional Canvas course information
+ * and more!
 
 ## Installation
 ### For Users
@@ -59,6 +59,7 @@ The project currently uses the following libraries:
 - httpx
 - python-dotenv
 - cryptography
+- canvasapi
 
 #### Environment Variables
 Create a copy of the `.env-example` file and rename it to `.env`. 
@@ -71,6 +72,7 @@ TOKEN=discord_bot_token
 GUILD_ID=discord_server_id  
 DB_PATH=path_to_sqlite_database.db/.sqlite
 KEY_PATH=path_to_encryption_key_file_.key
+CANVAS_URL=url_to_insitution_canvas_page (e.g., https://canvas.ou.edu)  
 ```
 Copy the token from the Discord Developer Portal > Applications > NudgeBot > Bot and paste it in for the `TOKEN` environment variable.
 
@@ -86,6 +88,12 @@ The application will initialize the database before starting the bot.
 ## Usage
 NudgeBot currently supports the following slash commands.
   
+### `/help`
+
+- Lists all available commands in alphabetical order, with admin-only tools marked accordingly.
+  
+- Does not require a linked Canvas account.
+
 ### `/link`  
   
 - Begins the Canvas account linking process.
@@ -111,8 +119,91 @@ NudgeBot currently supports the following slash commands.
 - The bot displays the assignment name, course, due date, time remaining, and a link to the assignment on Canvas.
 
 - The assignments are organized by their due dates, with the earliest deadlines shown first. Results are displayed in an ephemeral message, meaning only the user who invoked the command can see them.
+
+### `/reminders`
+
+- Turns assignment reminders on or off and sets when they are sent. When reminders are on, NudgeBot DMs the user before each assignment, quiz, or graded discussion is due.
+
+- Options:
+  - `enabled`: `True` to turn reminders on, `False` to turn them off
+  - `lead_times` *(optional)*: how long before the due date to remind, written as a number and a unit (`m` minutes, `h` hours, `d` days, `w` weeks), separated by commas or spaces, e.g. `1d, 2h`. Up to 5 lead times, each between 5 minutes and 2 weeks. Defaults to `1d, 1h` the first time. Turning reminders off keeps the saved lead times.
+
+- A background loop checks Canvas every 5 minutes (set `NOTIFY_INTERVAL_MINUTES` in `.env` to change this). Each reminder is a DM with the assignment name, course, due date in the user's own time zone, and a link to Canvas, for example:
+  ```
+  ⏰ Reminder: Homework 5 is due in 2 hours
+  Course: CS 3203
+  Due: Friday, December 11, 2026 11:59 PM
+  ```
+
+- How reminders are chosen:
+  - Each reminder is sent once. If several lead times pass at once (for example right after reminders are turned on), the user gets one DM, not several.
+  - Work that is already submitted, checked off in the Canvas planner, past due, or in a muted course is skipped.
+  - If a due date changes, the user is reminded again for the new date.
+  - If the user's DMs are closed, nothing is marked as sent, so the reminder is retried on the next check.
+
+- Related commands:
+  - `/announcement_dms enabled:` DMs the user new Canvas announcements from their courses, starting from when it is turned on.
+  - `/notification_settings`: shows the user's reminder settings, lead times, and muted courses.
+  - `/mute_course course:` / `/unmute_course course:` stops or restarts reminders and announcement DMs for one course. Muted courses still appear in `/assignments`.
+  - `/test_notification`: sends a test DM to check that NudgeBot can reach the user.
+
+- All replies are ephemeral. Reminders are DMs, so users need **Direct Messages** turned on in the server's Privacy Settings.
+
+- Settings are stored in the `NotificationSetting` table, and sent reminders in `SentNotification`. Sent records are deleted after 30 days.
+
+- Security (mapped to our M9-S3 CWE activity):
+  - **CWE-306 (missing authentication for critical function):** `/link` saves whatever is DMed to the bot, so before `/reminders`, `/announcement_dms`, `/mute_course`, or `/unmute_course` turn anything on or change settings, `authenticate_canvas_user()` asks Canvas (`/users/self`) whether the saved token is valid. Unlinked users and rejected tokens are refused with instructions to `/link` again. Turning reminders off is always allowed, since Discord already verifies who ran the command. If Canvas starts rejecting a token while reminders are running, that user's notifications are paused and they get one DM explaining how to relink, so the bot stops reusing a bad token.
+
+### `/poll` *(teachers and TAs)*
+
+- Starts a timed participation poll in the current channel. Students press the **Participate** button, and when the poll closes everyone who participated and has run `/link` gets the poll's points posted to a Canvas assignment.
+
+- Options:
+  - `question`: the question to ask (up to 300 characters)
+  - `minutes`: how long the poll stays open (1-120)
+  - `points`: points each participant gets (0.1-1000)
+  - `course_id`: the Canvas course ID (the number in the course's Canvas URL)
+  - `assignment_id`: the Canvas assignment ID (the number in the assignment's Canvas URL)
+
+- When the poll closes, the bot posts a summary saying how many participants got points, who wasn't linked to Canvas, and who Canvas returned an error for. People are listed without being pinged.
+
+- If anyone missed their points, the summary has a **Retry** button. After Canvas comes back up, the teacher relinks an expired token, or students run `/link`, the person who started the poll can press Retry to post the missing points. Only the poll creator can use it, and it works for 60 minutes after the poll closes.
+
+- A participant's existing grade on the assignment gets **replaced**, so use a separate assignment for each poll (e.g. "Participation - Nov 3").
+
+- Security (mapped to our M9-S3 CWE activity):
+  - **CWE-306 / CWE-862 (missing authentication / authorization):** `/poll` only works in servers and is hidden from members without **Manage Server** by default. Server admins can change who sees it under Server Settings > Integrations > NudgeBot. Before the poll is posted, Canvas is asked whether the person running it can edit grades in that course, so students are refused before any poll appears. Only the poll creator can press Retry.
+  - **CWE-639 (authorization bypass through user-controlled key):** each participant is matched to Canvas with their own linked token, so nobody can collect points for someone else.
+  - **CWE-20 (improper input validation):** course and assignment IDs must be numbers, so they can't change which Canvas API endpoint gets called. The question, minutes and points all have limits.
+  - **CWE-200 (exposure of sensitive information):** Canvas tokens are never printed or sent to Discord, error output only shows the error type, and the poll question and summary can't ping `@everyone` or roles.
+  - `CANVAS_URL` must be `https://`, and every Canvas request has a 10 second timeout.
+  - Running polls are kept in memory. If the bot restarts while a poll is open, that poll is lost and no points are posted.
+  - Each person can have up to 3 polls running at once.
+
+
+### `/performance` *(server admins)*
+
+- Shows a report for NudgeBot, detailing: uptime, latency, error count, whether email alerts are on, and the five most recent log entries.
+
+- Users may optionally elect to send a test_alert to ensure email alerts are working properly.
+
+- When a command crashes, the error is logged and emailed to the address in `ALERT_EMAIL`.
   
-Additional commands will be documented here as they are implemented.
+### `/priority_list`
+  
+- Retrieves upcoming assignments from the user's linked Canvas account and ranks them based on assignment importance and deadline urgency.
+
+- Users can specify the number of days ahead to view assignments, with the default set to 7 days and a maximum of 60 days.
+
+- Users can also filter assignments by a specific course using the optional course parameter.
+
+- Each assignment receives a priority score out of 100, calculated using a weighted combination of assignment point value and deadline urgency. 
+
+- Higher-value assignments receive greater priority, while assignments with closer deadlines are considered more urgent.
+
+- The bot displays the assignment name, course, point value, priority score, due date, and a link to the assignment on Canvas when available.
+
+- Assignments are organized from highest to lowest priority, with earlier deadlines used to break ties between assignments with equal priority scores.
 
 ## Development
 NudgeBot is collaboratively developed as part of a semester long university course. 
@@ -234,10 +325,10 @@ A production implementation would require at least:
 ## Authors and acknowledgment
 Originally written for the CS-3203 Software Engineering class at the University of Oklahoma in Fall 2026.
 
-Group K: Luke Sewell, Janes Le, Daniel Brown.
+Group K:Luke Sewell, Janes Le, Daniel Brown, Jordan DeJarnett, Will Craddock, Thaufinn Altaf.
 
 ## License
-Copyright 2026. All rights reserved. Luke Sewell, Janes Le, Daniel Brown.
+Copyright 2026. All rights reserved. Luke Sewell, Janes Le, Daniel Brown, Jordan DeJarnett, Will Craddock, Thaufinn Altaf.
 
 This repository is publicly available for course related review and collaboration. No open source license is currently granted.
 
