@@ -90,7 +90,13 @@ class TestModelsLite(unittest.TestCase):
 
             announcement_config = AnnouncementConfiguration(discord_id=discord_id, course_id=course_id, channel_id=channel_id, ping=True)
 
-            announcement = Announcement(announcement_config.get_pk(), 12345, "this is an announcement", datetime.now(), False)
+            announcement = Announcement(
+                config_id=announcement_config.discord_id,
+                announcement_id=12345,
+                text="this is an announcement",
+                posts_at=datetime.now(),
+                sent=False
+            )
 
         except Exception:
             self.fail(f"An exception occured: {traceback.format_exc()}")

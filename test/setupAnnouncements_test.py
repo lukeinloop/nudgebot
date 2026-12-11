@@ -23,8 +23,10 @@ import uuid
 DEBUG = False
 
 # make db instance in memory (no self. because models defines a global db instance)
-db.bind(provider="sqlite", filename=":memory:")
-db.generate_mapping(create_tables=True)
+if db.provider is None:
+    db.bind(provider="sqlite", filename=":memory:")
+if db.schema is None:
+    db.generate_mapping(create_tables=True)
 
 
 class TestSetupAnnouncementConfigurations(unittest.TestCase):
