@@ -87,6 +87,12 @@ The application will initialize the database before starting the bot.
 ## Usage
 NudgeBot currently supports the following slash commands.
   
+### `/help`
+
+- Lists all available commands in alphabetical order, with admin-only tools marked accordingly.
+  
+- Does not require a linked Canvas account.
+
 ### `/link`  
   
 - Begins the Canvas account linking process.
@@ -172,6 +178,15 @@ NudgeBot currently supports the following slash commands.
   - `CANVAS_URL` must be `https://`, and every Canvas request has a 10 second timeout.
   - Running polls are kept in memory. If the bot restarts while a poll is open, that poll is lost and no points are posted.
   - Each person can have up to 3 polls running at once.
+
+
+### `/performance` *(server admins)*
+
+- Shows a report for NudgeBot, detailing: uptime, latency, error count, whether email alerts are on, and the five most recent log entries.
+
+- Users may optionally elect to send a test_alert to ensure email alerts are working properly.
+
+- When a command crashes, the error is logged and emailed to the address in `ALERT_EMAIL`.
 
 Additional commands will be documented here as they are implemented.
 
