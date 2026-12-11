@@ -38,11 +38,9 @@ class User(db.Entity):
     role = Optional(str, max_len=20)
 
     # entity relationships (PonyORM requires all relationships to be bi-directionally defined)
-    channels = Set("DiscordChannel")
-
     courses = Set("CanvasCourse")
     reminders = Set("Reminder")
-    announcements = Set("Announcement")
+    # announcements = Set("AnnouncementConfiguration")
 
     updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
 
@@ -71,7 +69,7 @@ class CanvasCourse(db.Entity):
     # entity relationships:
     users = Set(User)
     assignments = Set("Assignment")
-    announcements = Set("Announcement")
+    # announcements = Set("AnnouncementConfiguration")
 
     updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
 
@@ -91,49 +89,6 @@ class CanvasCourse(db.Entity):
         :type term: int
         """
         super().__init__(course_id=course_id, name=name, code=code, term=term, **kwargs)
-
-
-class DiscordGuild(db.Entity):
-    # guild (server) snowflake
-    guild_id = PrimaryKey(int, size=64)
-
-    # entity relationships (no need to have users directly related to guilds, as channels are)
-    channels = Set("DiscordChannel")
-
-    updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
-
-    def __init__(self, guild_id: int, **kwargs):
-        """Model representing a discord guild, or 'server'.
-
-        :param guild_id: Discord snowflake ID of the guild
-        :type guild_id: int
-        """
-        super().__init__(guild_id=guild_id, **kwargs)
-
-
-class DiscordChannel(db.Entity):
-    # channel snowflake
-    channel_id = PrimaryKey(int, size=64)
-    # guild the channel is in
-    guild_id = Required(DiscordGuild)
-    # TODO: do we want to store any other data? perhaps some human-readable stuff for confirmation messages?
-
-    # entity relationships
-    users = Set(User)
-    announcements = Set("Announcement")
-
-    updated_at = Required(datetime, sql_default="CURRENT_TIMESTAMP")
-
-    def __init__(self, channel_id: int, guild_id: int, **kwargs):
-        """Model representing a Discord text channel.
-
-        :param channel_id: Discord snowflake ID of the channel
-        :type channel_id: int
-        :param guild_id: Discord snowflake ID of the guild the channel is in
-        :type guild_id: int
-        """
-        super().__init__(channel_id=channel_id, guild_id=guild_id, **kwargs)
-
 
 class Assignment(db.Entity):
     # should be taken from Canvas
@@ -225,13 +180,16 @@ class Reminder(db.Entity):
         )
 
 
-class Announcement(db.Entity):
+class AnnouncementConfiguration(db.Entity):
     # user the announcement is configured for (must be a professor)
-    discord_id = Required(User)
+    discord_id = Required(int, size=64)
     # course the announcement is configured for
-    course_id = Required(CanvasCourse)
+    course_id = Required(int)
     # discord channel to send the announcement in
-    channel_id = Required(DiscordChannel)
+    channel_id = Required(int, size=64)
+
+    # explicit primary key
+    composite_key(discord_id, course_id, channel_id)
 
     # whether to ping (send an "@everyone") or not
     ping = Optional(bool, default=True)

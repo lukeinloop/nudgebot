@@ -375,102 +375,6 @@ class BackendConnection:
         return list(user.courses)
 
     @db_session
-    def create_guild(self, guild_id: int) -> DiscordGuild:
-        """Create a new Discord Guild (server) in the database
-
-        :param guild_id: Discord snowflake ID of the guild (server)
-        :type guild_id: int
-        :return: A new discord guild model instance, or an existing one that matches the guild snowflake.
-        :rtype: DiscordGuild
-        """
-
-        # TODO input validation
-
-        # TODO: check the discord API...?
-
-        guild: DiscordGuild | None
-        guild = DiscordGuild.get(guild_id=guild_id)
-
-        if guild is None:
-            guild = DiscordGuild(guild_id=guild_id)
-
-        else:
-            # Nothing to update here, really. Leastways I don't think there is
-            pass
-
-        self.db.commit()
-
-        return guild
-
-    @db_session
-    def get_guild(self, guild_id: int) -> DiscordGuild | None:
-        """Get a DiscordGuild model associated with the given guild ID from the database.
-        (A discord guild is commonly referred to as a "server")
-
-        :param guild_id: The Discord snowflake ID of the guild (server).
-        :type guild_id: int
-        :return: The DiscordGuild model with the given ID, or None if one could not be found.
-        :rtype: DiscordGuild | None
-        """
-
-        # TODO: input validation?
-        # TODO: like, check for information from the discord API?
-
-        guild = None
-        guild = DiscordGuild.get(guild_id=guild_id)
-
-        return guild
-
-    # this one is just "create channel" because there is no information that should be updated,
-    @db_session
-    def create_channel(self, channel_id: int, guild_id: int) -> DiscordChannel:
-        """Create a new Discord channel instance in the database.
-
-        :param channel_id: Discord snowflake ID of the channel (unique to that channel)
-        :type channel_id: int
-        :param guild_id: Discord snowflake ID of the guild (server) the channel is in.
-        :type guild_id: int
-        :return: The new channel instance, or an existing one that matches the snowflake ID.
-        :rtype: DiscordChannel
-        """
-
-        # TODO input validation
-
-        # TODO check if the channel and guild actually exist...?
-
-        channel: DiscordChannel | None
-        channel = DiscordChannel.get(channel_id=channel_id)
-
-        if channel is None:
-            channel = DiscordChannel(channel_id=channel_id, guild_id=guild_id)
-
-        else:
-            # TODO: throw an error for trying to create an existing one...?
-            # might be better just to do nothing and have nothing change... this way you can get the channel?
-            pass
-
-        self.db.commit()
-
-        return channel
-
-    @db_session
-    def get_channel(self, channel_id: int) -> DiscordChannel | None:
-        """Get the DiscordChannel instance for the given channel ID. Discord channels have unique
-        snowflake identifiers, so there *should* be no risk of collision.
-
-        :param channel_id: The Discord snowflake ID of the channel.
-        :type channel_id: int
-        :return: The DiscordChannel model associated with the channel, or None if there isn't one.
-        :rtype: DiscordChannel | None
-        """
-
-        # TODO: get like, updated information from the Discord API? from the guild associated with the channel? or just the channel?
-        channel = None
-        channel = DiscordChannel.get(channel_id=channel_id)
-
-        return channel
-
-    @db_session
     def update_assignment(
         self,
         assignment_id: int,
@@ -653,14 +557,14 @@ class BackendConnection:
         return reminder
 
     @db_session
-    def update_announcement(
+    def update_announcement_config(
         self,
         discord_id: int,
         course_id: int,
         channel_id: int,
         last_checked: datetime | None,
         ping: bool = False,
-    ) -> Announcement:
+    ) -> AnnouncementConfiguration:
         """Setup a new discord channel to send announcements in, or update one if it exists
 
         :param discord_id: Discord snowflake ID of the user setting up the announcements.
@@ -673,20 +577,20 @@ class BackendConnection:
         :type last_checked: datetime | None
         :param ping: Whether to @everyone when sending an announcement in the channel, defaults to False
         :type ping: bool, optional
-        :return: The new or updated Announcement model instance.
-        :rtype: Announcement
+        :return: The new or updated AnnouncementConfiguration model instance.
+        :rtype: AnnouncementConfiguration
         """
 
         # TODO input validation
 
         # TODO error handling or something
 
-        announcement: Announcement | None
-        announcement = Announcement.get(discord_id=discord_id, course_id=course_id)
-
+        config: AnnouncementConfiguration | None
+        config = AnnouncementConfiguration.get(discord_id=discord_id, course_id=course_id, channel_id=channel_id)
+        
         # make a new one if it doesn't exist
-        if announcement is None:
-            announcement = Announcement(
+        if config is None:
+            config = AnnouncementConfiguration(
                 discord_id=discord_id,
                 course_id=course_id,
                 channel_id=channel_id,
@@ -695,37 +599,37 @@ class BackendConnection:
 
         # otherwise, update existing values
         else:
-            announcement.channel_id = channel_id
-            announcement.last_checked = last_checked
-            announcement.ping = ping
+            config.channel_id = channel_id
+            config.last_checked = last_checked
+            config.ping = ping
 
         self.db.commit()
 
-        return announcement
+        return config
 
     @db_session
-    def get_announcement(self, course_id: int, channel_id: int) -> Announcement | None:
-        """Get an Announcement model representing the configuration for Canvas announcemnets to be send in a Discord channel
+    def get_announcement_config(self, course_id: int, channel_id: int) -> AnnouncementConfiguration | None:
+        """Get an AnnouncementConfiguration model representing the configuration for Canvas announcemnets to be send in a Discord channel
         from the database. Each announcement configuration is uniquely identified by its course ID and the channel it is sent in.
 
         :param course_id: Canvas ID of the course
         :type course_id: int
         :param channel_id: Discord snowflake ID of the channel.
         :type channel_id: int
-        :return: An Announcement model if one was found, otherwise None.
-        :rtype: Announcement | None
+        :return: An AnnouncementConfiguration model if one was found, otherwise None.
+        :rtype: AnnouncementConfiguration | None
         """
 
         # TODO: input validation?
 
-        announcement: Announcement | None
-        announcement = Announcement.get(course_id=course_id, channel_id=channel_id)
+        announcement: AnnouncementConfiguration | None
+        announcement = AnnouncementConfiguration.get(course_id=course_id, channel_id=channel_id)
 
         return announcement
 
     @db_session
     def delete_announcement(self, course_id: int, channel_id: int) -> bool:
-        """Delete the Announcement instance identified by its course ID and channel ID.
+        """Delete the AnnouncementConfiguration instance identified by its course ID and channel ID.
         Once deleted, announcements will no longer be polled from that course and sent to
         that Discord channel.
 
@@ -742,7 +646,7 @@ class BackendConnection:
         if announcement is None:
             return False
         else:
-            Announcement.delete(announcement)
+            AnnouncementConfiguration.delete(announcement)
             return True
 
     # === assignment reminder settings (see AssignmentReminders in bot/student_tools.py) ===

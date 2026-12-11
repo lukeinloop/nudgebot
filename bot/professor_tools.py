@@ -150,12 +150,12 @@ class CanvasAnnouncements:
                 pass
 
             # make an entry in the table for poll_for_announcement() to grab
-            self.bot.backend.update_announcement(
+            announcement_config = self.bot.backend.update_announcement_config(
                 user.discord_id, course_id, channel.id, None, ping
             )
 
             await interaction.response.send_message(
-                f"Announcements successfully set up for course: {course_id} in channel: {channel.name}!",
+                f"Announcements successfully set up for course: {announcement_config.course_id} in channel: {channel.name}!",
                 ephemeral=True,
             )
             return True
@@ -213,7 +213,7 @@ class CanvasAnnouncements:
         """
 
         with db_session:
-            announcement = self.bot.backend.get_announcement(course_id, channel.id)
+            announcement = self.bot.backend.get_announcement_config(course_id, channel.id)
 
             if announcement is None:
                 await interaction.response.send_message(
