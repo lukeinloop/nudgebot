@@ -8,6 +8,7 @@ from discord import Permissions, app_commands
 import httpx
 from typing import TYPE_CHECKING
 import math
+import os
 
 if TYPE_CHECKING:
     from bot.bot import NudgeBot
@@ -799,13 +800,42 @@ class AssignmentPriorityList:
 
 
 class SubmissionStatus:
+    """
+    Shows whether the user's recent and upcoming assignments have been submitted.
+
+    The class provides a discord command that checks the assignments due within a
+    specified number of days before and after today, with an optional course filter.
+    """
+
+    # Discord rejects any message longer than this, so longer replies are split up
+    MAX_MESSAGE_LENGTH = 2000
+
+    # Canvas assignment types that cannot be submitted online (turned in on paper,
+    # nothing to turn in, or not graded). These shouldn't show up as "missing"
+    OFFLINE_SUBMISSION_TYPES = ("on_paper", "none", "not_graded")
+
+    # Most pages of results to request from Canvas for one list. Canvas returns
+    # 100 items at a time, and this stops us looping forever if it never says
+    # that it is out of pages
+    MAX_PAGES = 10
+
     def __init__(self, bot: NudgeBot):
+        """
+        Initialize the SubmissionStatus instance and register the submissions command
+        with the Discord bot.
+
+        :param bot: The discord bot instance used to register commands and access backend.
+        :type bot: NudgeBot
+        """
         self.bot = bot
 
+        # Register /submissions on the bot's command tree
         command = self.bot.tree.command()(self.submissions)
 
+        # Reuse the course autocomplete from the /assignments command, so typing in
+        # the course option suggests the user's active Canvas courses
         command.autocomplete("course")(
-            AssignmentReminders.assignments_course_autocomplete
+            AssignmentReminders(bot).assignments_course_autocomplete
         )
 
     @app_commands.describe(
@@ -823,7 +853,9 @@ class SubmissionStatus:
 
         Assignments due within the given number of days before or after today
         are checked. Each one is labeled as submitted, submitted late, or not
-        submitted using submission_status().
+        submitted using submission_status(). Excused assignments and assignments
+        that cannot be submitted online are labeled as such instead of missing.
+        Long replies are split into several messages to fit Discord's length limit.
 
         :param interaction: The Discord interaction that triggered the command.
         :type interaction: discord.Interaction
@@ -832,10 +864,25 @@ class SubmissionStatus:
         :param course: Optional course name used to filter assignments.
         :type course: str | None
         """
+        # Discord only waits a few seconds for a reply, so acknowledge the command
+        # now and send the real reply once Canvas has answered
         await interaction.response.defer(ephemeral=True)
 
+        # CWE-89: The only value from the user that reaches the database is their
+        # Discord ID, used to look up their Canvas token. Make sure it is a real
+        # ID before the backend uses it. The course filter never reaches the
+        # database, it is only compared to course names in memory.
+        if not self.is_valid_discord_id(interaction.user.id):
+            await interaction.followup.send(
+                "Could not identify your Discord account.",
+                ephemeral=True,
+            )
+            return
+
+        # Retrieve the user's Canvas API key by using their Discord user ID
         user = self.bot.backend.get_user(interaction.user.id)
 
+        # If the user has not linked their Canvas account, notify them
         if not user:
             await interaction.followup.send(
                 "You haven't linked your Canvas account yet. Use /link to get started.",
@@ -845,31 +892,46 @@ class SubmissionStatus:
 
         api_key = user.access_token
 
+        # authenticate requests to canvas with the user's api key
         headers = {"Authorization": f"Bearer {api_key}"}
-        courses_url = "https://canvas.ou.edu/api/v1/courses"
+
+        # request up to 100 of the user's active courses per page
         courses_params: dict[str, str] = {
             "per_page": "100",
             "enrollment_state": "active",
         }
+
+        # request up to 100 assignments per page, and include the user's own
+        # submission for each one so we can tell if it was turned in
         assignment_params: dict[str, str] = {
             "per_page": "100",
             "include[]": "submission",
         }
 
+        # Everything that talks to Canvas is inside the try, so any failure ends up
+        # with a reply to the user instead of no reply at all
         try:
+            # CANVAS_URL is the base address of the school's Canvas, from the .env file
+            courses_url = f"{os.environ['CANVAS_URL']}/api/v1/courses"
+
+            # Only assignments due between start_date and end_date are shown, which
+            # is the requested number of days before and after right now (in UTC)
             now = datetime.now(timezone.utc)
             start_date = now - timedelta(days=days)
             end_date = now + timedelta(days=days)
 
+            # Each result is (due date, assignment name, course name, status label,
+            # link to the assignment in Canvas)
             results: list[tuple[datetime, str, str, str, str]] = []
 
             async with httpx.AsyncClient() as http_client:
-                courses_response = await http_client.get(
-                    courses_url, headers=headers, params=courses_params
+                # Retrieve all of the user's active courses, following Canvas's pages
+                courses = await self.get_all_pages(
+                    http_client, courses_url, headers, courses_params
                 )
-                courses_response.raise_for_status()
 
-                for canvas_course in courses_response.json():
+                for canvas_course in courses:
+                    # Use the course code if the course doesn't have a name
                     course_name = canvas_course.get("name") or canvas_course.get(
                         "course_code", "Unnamed Course"
                     )
@@ -878,26 +940,37 @@ class SubmissionStatus:
                     if course and course.lower() not in course_name.lower():
                         continue
 
-                    assignments_response = await http_client.get(
+                    # Retrieve all of this course's assignments, including the
+                    # user's own submission for each one
+                    assignments = await self.get_all_pages(
+                        http_client,
                         f"{courses_url}/{canvas_course.get('id')}/assignments",
-                        headers=headers,
-                        params=assignment_params,
+                        headers,
+                        assignment_params,
                     )
-                    assignments_response.raise_for_status()
 
-                    for assignment in assignments_response.json():
+                    for assignment in assignments:
+                        # Skip assignments without a due date, as there is no
+                        # deadline to compare a submission to
                         due_at = assignment.get("due_at")
 
                         if not due_at:
                             continue
 
+                        # Canvas gives dates in UTC ending in "Z", which
+                        # fromisoformat needs written as "+00:00" instead
                         due_date = datetime.fromisoformat(due_at.replace("Z", "+00:00"))
 
+                        # Skip assignments due outside of the requested range
                         if not (start_date <= due_date <= end_date):
                             continue
 
+                        # Canvas includes the user's own submission, but it can
+                        # be missing, and submitted_at is empty until they turn
+                        # something in
                         submission = assignment.get("submission") or {}
                         submitted_at = submission.get("submitted_at")
+                        submission_types = assignment.get("submission_types") or []
 
                         submitted_date: Optional[datetime] = None
                         if submitted_at:
@@ -905,16 +978,33 @@ class SubmissionStatus:
                                 submitted_at.replace("Z", "+00:00")
                             )
 
+                        # Compare the dates to find out if it was on time, late,
+                        # or never submitted
                         status = self.submission_status(
                             {"due": due_date, "submitted_at": submitted_date}
                         )
 
+                        # Turn the status into the label shown to the user. The
+                        # first one that fits is used, so the order matters
+
+                        # Turned in on or before the due date
                         if status == "submitted":
                             label = "Submitted"
+                        # Turned in after the due date
                         elif status == "late":
                             label = "Submitted late"
+                        # Nothing turned in, but the teacher excused it
+                        elif submission.get("excused"):
+                            label = "Excused"
+                        # Nothing turned in, but it can't be turned in on Canvas
+                        elif submission_types and all(
+                            t in self.OFFLINE_SUBMISSION_TYPES for t in submission_types
+                        ):
+                            label = "No online submission"
+                        # Nothing turned in and the due date has passed
                         elif due_date < now:
                             label = "Missing (past due)"
+                        # Nothing turned in, but there is still time
                         else:
                             label = "Not submitted yet"
 
@@ -928,8 +1018,10 @@ class SubmissionStatus:
                             )
                         )
 
+            # Soonest due date first
             results.sort(key=lambda item: item[0])
 
+            # If nothing passes the filters, notify the user and stop
             if not results:
                 await interaction.followup.send(
                     f"No assignments due within {days} days of today.",
@@ -937,23 +1029,34 @@ class SubmissionStatus:
                 )
                 return
 
+            # start building the discord message, one entry per assignment
             message_lines = [
                 f"**Submission status - {days} days before and after today**\n"
             ]
 
             for due_date, name, course_name, label, assignment_url in results:
+                # Convert the due date to a Unix timestamp. Discord uses this
+                # format to show the date and time in each user's own timezone
                 timestamp = int(due_date.timestamp())
+
+                # Canvas doesn't always provide a link
+                link = f"\n[Open in Canvas]({assignment_url})" if assignment_url else ""
 
                 message_lines.append(
                     f"**{name}**\n"
                     f"Course: `{course_name}`\n"
                     f"Due: <t:{timestamp}:F> (<t:{timestamp}:R>)\n"
-                    f"Status: **{label}**\n"
-                    f"[Open in Canvas]({assignment_url})"
+                    f"Status: **{label}**" + link
                 )
 
-            await interaction.followup.send("\n\n".join(message_lines), ephemeral=True)
+            # Send in several messages if the list is too long for one, as an
+            # ephemeral discord message that only the user can see
+            for message in self.split_message(message_lines):
+                await interaction.followup.send(message, ephemeral=True)
 
+        # Error handling
+
+        # Canvas answered with an error, such as 401 when the access token expired
         except httpx.HTTPStatusError as e:
             await interaction.followup.send(
                 f"Failed to retrieve submissions. "
@@ -961,6 +1064,8 @@ class SubmissionStatus:
                 ephemeral=True,
             )
 
+        # Anything else, such as CANVAS_URL not being set or Canvas sending data
+        # in a format we didn't expect
         except Exception as e:
             print(f"Submissions error: {e}")
 
@@ -969,7 +1074,121 @@ class SubmissionStatus:
                 ephemeral=True,
             )
 
-    def submission_status(self, assignment: Mapping[str, Any] | None) -> str:
+    async def get_all_pages(
+        self,
+        http_client: httpx.AsyncClient,
+        url: str,
+        headers: dict[str, str],
+        params: dict[str, str],
+    ) -> list[Any]:
+        """
+        Get every page of a Canvas list, not just the first one.
+
+        Canvas only returns one page at a time and gives the address of the next
+        page in the Link header, so keep following it until there isn't one.
+        At most MAX_PAGES pages are requested.
+
+        :param http_client: The HTTP client used to make the requests.
+        :type http_client: httpx.AsyncClient
+        :param url: The Canvas API address of the list.
+        :type url: str
+        :param headers: Headers sent with each request, including authorization.
+        :type headers: dict[str, str]
+        :param params: Query parameters for the first request.
+        :type params: dict[str, str]
+        :raises httpx.HTTPStatusError: If Canvas returns an error status.
+        :return: The items from all of the pages, in order.
+        :rtype: list[Any]
+        """
+        # everything collected from the pages so far
+        items: list[Any] = []
+
+        # the first request uses the query parameters we were given
+        next_params: dict[str, str] | None = params
+
+        # Stop after MAX_PAGES, in case Canvas never says it is out of pages
+        for _ in range(self.MAX_PAGES):
+            response = await http_client.get(url, headers=headers, params=next_params)
+
+            # raise an exception if canvas returns an unsuccessful status
+            response.raise_for_status()
+
+            # each page is a list, so add its items to the ones we already have
+            items.extend(response.json())
+
+            # Canvas puts the address of the next page in the Link header, and
+            # httpx reads it into response.links. The last page doesn't have one
+            next_url = response.links.get("next", {}).get("url")
+
+            # no next page, so we have everything
+            if not next_url:
+                break
+
+            # The address of the next page already includes the query parameters
+            url = next_url
+            next_params = None
+
+        return items
+
+    def split_message(self, blocks: list[str]) -> list[str]:
+        """
+        Combine message blocks into messages that fit within Discord's length limit.
+
+        Blocks are separated by a blank line and are never split in the middle.
+
+        :param blocks: The pieces of the reply, such as the heading and each assignment.
+        :type blocks: list[str]
+        :return: The messages to send, in order.
+        :rtype: list[str]
+        """
+        # messages that are full and ready to send
+        messages: list[str] = []
+
+        # the message currently being filled up
+        current = ""
+
+        for block in blocks:
+            # what the current message would look like with this block added to
+            # it, with a blank line in between (the first block has nothing before it)
+            candidate = f"{current}\n\n{block}" if current else block
+
+            # Start a new message if this block would push the current one over
+            if current and len(candidate) > self.MAX_MESSAGE_LENGTH:
+                messages.append(current)
+                current = block
+            else:
+                current = candidate
+
+        # the last message is never full enough to be sent inside the loop
+        messages.append(current)
+
+        return messages
+
+    @staticmethod
+    def is_valid_discord_id(discord_id: object) -> bool:
+        """
+        Check that a value is a valid Discord ID before it is used in a database lookup.
+        For CWE-89
+
+        Discord IDs are positive integers that fit in 64 bits. Anything else,
+        such as text containing SQL, is rejected. The database layer also sends
+        values as query parameters, so this is an extra layer of protection.
+
+        :param discord_id: The value to check.
+        :type discord_id: object
+        :return: True if the value is a valid Discord ID, False otherwise.
+        :rtype: bool
+        """
+        # Reject booleans because bool is a subclass of int in python
+        if not isinstance(discord_id, int) or isinstance(discord_id, bool):
+            return False
+
+        # Discord IDs are positive and fit in a signed 64-bit number (2**63 - 1 is
+        # the largest), which is also the biggest value the database can store
+        return 0 < discord_id < 2**63
+
+    @staticmethod
+    def submission_status(assignment: Mapping[str, Any] | None) -> str:
         """
         Get the submission status of an assignment.
 
@@ -981,6 +1200,7 @@ class SubmissionStatus:
         :return: "submitted", "late", or "not_submitted".
         :rtype: str
         """
+        # make sure we were given a dict (or something like one) with both dates
         if not isinstance(assignment, Mapping):
             raise ValueError("assignment must be a dict with 'due' and 'submitted_at'")
 
@@ -990,20 +1210,25 @@ class SubmissionStatus:
         due = assignment["due"]
         submitted_at = assignment["submitted_at"]
 
+        # the due date has to be a real date, but the submission date can be empty
         if not isinstance(due, datetime):
             raise ValueError("'due' must be a datetime")
 
+        # nothing was turned in, so there is no date to compare
         if submitted_at is None:
             return "not_submitted"
 
         if not isinstance(submitted_at, datetime):
             raise ValueError("'submitted_at' must be a datetime or None")
 
+        # python can't compare a date that has a timezone with one that doesn't,
+        # so check first and give a clear error instead of a confusing crash
         if (due.tzinfo is None) != (submitted_at.tzinfo is None):
             raise ValueError(
                 "'due' and 'submitted_at' must both have a timezone or both not"
             )
 
+        # on or before the due date is on time, anything after it is late
         if submitted_at <= due:
             return "submitted"
         return "late"
