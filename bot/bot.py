@@ -3,7 +3,7 @@ NudgeBot: Canvas Integration / Discord Bot
 
 Originally written for the CS-3203 Software Engineering class at the University of Oklahoma in Fall 2026.
 
-Copyright 2026 Group K: Luke Sewell, Janes Le, Daniel Brown. Not open source. All rights reserved.
+Copyright 2026 Group K: Luke Sewell, Janes Le, Daniel Brown, Jordan DeJarnett, Will Craddock, Thaufinn Altaf. Not open source. All rights reserved.
 """
 
 # this file was modified from: https://github.com/Rapptz/discord.py/blob/v2.7.1/examples/app_commands/basic.py
@@ -85,7 +85,6 @@ class NudgeBot(discord.Client):
             await self.tree.sync()
             return
 
-        # TODO: temporary, this should really be in like, an on_guild_join() event or something
         self.backend.create_guild(self.guild_id.id)
 
         # This copies the global commands over to your guild.
@@ -93,7 +92,6 @@ class NudgeBot(discord.Client):
         await self.tree.sync(guild=self.guild_id)
 
     async def poll_for_announcements(self):
-        # TODO figure out how we're going to do this
         pass
 
 
@@ -183,7 +181,6 @@ async def courses(interaction: discord.Interaction):
     """
     await interaction.response.defer(ephemeral=True)
 
-    # TODO this entire function (the courses command) might need an @db_session decorator too?
     courses = client.backend.get_courses_by_user(interaction.user.id)
 
     if len(courses) == 0:

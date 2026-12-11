@@ -1,5 +1,3 @@
-# TODO: standard file header
-
 from time import sleep
 import unittest, os, traceback
 
@@ -121,9 +119,19 @@ class TestModelsLite(unittest.TestCase):
     @db_session
     def test_role(self):
         try:
-            student_role = Role(role="Student")
-            professor_role = Role(role="Professor")
-            ta_role = Role(role="TA")
+            student = User(
+                discord_id=123456, access_token="student_token", role="Student"
+            )
+
+            professor = User(
+                discord_id=123457, access_token="professor_token", role="Professor"
+            )
+
+            ta = User(discord_id=123458, access_token="ta_token", role="TA")
+
+            assert student.role == "Student"
+            assert professor.role == "Professor"
+            assert ta.role == "TA"
 
         except Exception:
             self.fail(f"An exception occured: {traceback.format_exc()}")
