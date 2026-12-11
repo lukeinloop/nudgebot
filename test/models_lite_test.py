@@ -127,3 +127,27 @@ class TestModelsLite(unittest.TestCase):
 
         except Exception:
             self.fail(f"An exception occured: {traceback.format_exc()}")
+
+    @db_session
+    def test_notification_setting(self):
+        try:
+            setting = NotificationSetting(discord_id=67676767)
+
+            self.assertFalse(setting.reminders_enabled)
+            self.assertEqual("1440,60", setting.lead_times)
+
+        except Exception:
+            self.fail(f"An exception occured: {traceback.format_exc()}")
+
+    @db_session
+    def test_sent_notification(self):
+        try:
+            sent = SentNotification(
+                discord_id=67676767,
+                kind="reminder",
+                item_key="assignment-55:1796000000:1440",
+                sent_at=datetime(2026, 12, 10, 12, 0),
+            )
+
+        except Exception:
+            self.fail(f"An exception occured: {traceback.format_exc()}")

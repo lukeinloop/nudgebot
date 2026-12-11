@@ -14,10 +14,61 @@ from datetime import timedelta
 from os import environ
 from typing import List
 
+# used by the notification settings methods at the bottom of BackendConnection
+from dataclasses import dataclass, field
+from datetime import timezone
+from typing import Iterable
+
 from canvasapi import Canvas
 from canvasapi.exceptions import InvalidAccessToken
 from pony.orm import Database, db_session, select
 from backend.models import *
+
+
+@dataclass
+class NotificationPrefs:
+    """One user's reminder settings, as plain data (safe to use outside a db_session).
+
+    :param discord_id: Discord snowflake ID of the user, used to send DMs.
+    :param reminders_enabled: Whether assignment reminders are on.
+    :param lead_times: Minutes before a due date to remind, longest first.
+    :param announcements_enabled: Whether new Canvas announcements are DMed.
+    :param announcements_since: Only newer announcements are sent (timezone aware, UTC).
+    :param muted_courses: Canvas course IDs the user doesn't want notifications for.
+    """
+
+    discord_id: int
+    reminders_enabled: bool
+    lead_times: list[int]
+    announcements_enabled: bool
+    announcements_since: datetime | None
+    muted_courses: set[int] = field(default_factory=set)
+
+
+def _int_list(text: str | None) -> list[int]:
+    """Parse a comma separated list of integers stored in the database."""
+    return [int(part) for part in (text or "").split(",") if part.strip()]
+
+
+def _to_naive_utc(value: datetime) -> datetime:
+    """Datetimes are stored without a time zone, always in UTC."""
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def _to_prefs(setting: NotificationSetting) -> NotificationPrefs:
+    since = setting.announcements_since
+    return NotificationPrefs(
+        discord_id=int(setting.discord_id),
+        reminders_enabled=bool(setting.reminders_enabled),
+        lead_times=sorted(_int_list(setting.lead_times), reverse=True),
+        announcements_enabled=bool(setting.announcements_enabled),
+        announcements_since=(
+            since.replace(tzinfo=timezone.utc) if since is not None else None
+        ),
+        muted_courses=set(_int_list(setting.muted_courses)),
+    )
 
 
 class BackendConnection:
@@ -694,6 +745,139 @@ class BackendConnection:
             Announcement.delete(announcement)
             return True
 
+    # === assignment reminder settings (see AssignmentReminders in bot/student_tools.py) ===
+
+    @db_session
+    def get_notification_settings(self, discord_id: int) -> NotificationPrefs | None:
+        """Get a user's reminder settings.
+
+        :param discord_id: Discord snowflake ID of the user.
+        :type discord_id: int
+        :return: The settings, or None if the user never set any.
+        :rtype: NotificationPrefs | None
+        """
+        setting = NotificationSetting.get(discord_id=discord_id)
+        return _to_prefs(setting) if setting is not None else None
+
+    @db_session
+    def update_notification_settings(
+        self,
+        discord_id: int,
+        *,
+        reminders_enabled: bool | None = None,
+        lead_times: list[int] | None = None,
+        announcements_enabled: bool | None = None,
+        announcements_since: datetime | None = None,
+        muted_courses: set[int] | None = None,
+    ) -> NotificationPrefs | None:
+        """Change some of a user's reminder settings. Only the arguments that are given are changed.
+        The settings row is created with defaults the first time.
+
+        :param discord_id: Discord snowflake ID of the user.
+        :type discord_id: int
+        :param reminders_enabled: Whether assignment reminders are on.
+        :type reminders_enabled: bool | None, optional
+        :param lead_times: Minutes before the due date to remind.
+        :type lead_times: list[int] | None, optional
+        :param announcements_enabled: Whether new Canvas announcements are DMed.
+        :type announcements_enabled: bool | None, optional
+        :param announcements_since: Only DM announcements posted after this time.
+        :type announcements_since: datetime | None, optional
+        :param muted_courses: Canvas course IDs to not send notifications for.
+        :type muted_courses: set[int] | None, optional
+        :return: The updated settings, or None if the user doesn't exist (they need to /link first).
+        :rtype: NotificationPrefs | None
+        """
+        if User.get(discord_id=discord_id) is None:
+            return None
+
+        setting = NotificationSetting.get(discord_id=discord_id)
+        if setting is None:
+            setting = NotificationSetting(discord_id=discord_id)
+
+        if reminders_enabled is not None:
+            setting.reminders_enabled = reminders_enabled
+        if lead_times is not None:
+            setting.lead_times = ",".join(str(m) for m in lead_times)
+        if announcements_enabled is not None:
+            setting.announcements_enabled = announcements_enabled
+        if announcements_since is not None:
+            setting.announcements_since = _to_naive_utc(announcements_since)
+        if muted_courses is not None:
+            setting.muted_courses = ",".join(str(c) for c in sorted(muted_courses))
+
+        self.db.commit()
+
+        return _to_prefs(setting)
+
+    @db_session
+    def get_active_notification_settings(self) -> List[NotificationPrefs]:
+        """Get settings for every user with reminders or announcement DMs turned on.
+
+        :rtype: List[NotificationPrefs]
+        """
+        return [
+            _to_prefs(setting)
+            for setting in NotificationSetting.select()
+            if setting.reminders_enabled or setting.announcements_enabled
+        ]
+
+    @db_session
+    def filter_sent_notifications(
+        self, discord_id: int, kind: str, keys: Iterable[str]
+    ) -> set[str]:
+        """Find which of the given notifications were already sent to a user.
+
+        :param discord_id: Discord snowflake ID of the user.
+        :type discord_id: int
+        :param kind: "reminder" or "announcement"
+        :type kind: str
+        :param keys: Item keys to check.
+        :type keys: Iterable[str]
+        :return: The keys that were already sent.
+        :rtype: set[str]
+        """
+        return {
+            key
+            for key in set(keys)
+            if SentNotification.get(discord_id=discord_id, kind=kind, item_key=key)
+            is not None
+        }
+
+    @db_session
+    def mark_notifications_sent(
+        self, discord_id: int, kind: str, keys: Iterable[str]
+    ) -> None:
+        """Record that notifications were delivered. Keys already recorded are ignored.
+
+        :param discord_id: Discord snowflake ID of the user.
+        :type discord_id: int
+        :param kind: "reminder" or "announcement"
+        :type kind: str
+        :param keys: Item keys to record.
+        :type keys: Iterable[str]
+        """
+        now = _to_naive_utc(datetime.now(timezone.utc))
+        for key in set(keys):
+            if SentNotification.get(discord_id=discord_id, kind=kind, item_key=key) is None:
+                SentNotification(
+                    discord_id=discord_id, kind=kind, item_key=key, sent_at=now
+                )
+        self.db.commit()
+
+    @db_session
+    def prune_sent_notifications(self, older_than: datetime) -> None:
+        """Delete sent-notification records older than the given time, so the table doesn't grow forever.
+        Anything older than the longest lead time is safe to forget.
+
+        :param older_than: Delete records sent before this time.
+        :type older_than: datetime
+        """
+        cutoff = _to_naive_utc(older_than)
+        for sent in SentNotification.select():
+            if sent.sent_at < cutoff:
+                sent.delete()
+        self.db.commit()
     @db_session
     def get_upcoming_assignments(self, discord_id: int) -> list[dict[str, object]]:
         """

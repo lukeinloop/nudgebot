@@ -5,6 +5,7 @@ from typing import Optional
 
 import discord
 from discord import Permissions, app_commands
+from discord.ext import tasks
 import httpx
 from typing import TYPE_CHECKING
 import math
@@ -15,6 +16,14 @@ if TYPE_CHECKING:
 
 from collections.abc import Mapping
 from typing import Any, TypedDict
+
+# used by the assignment reminder system (see the bottom of this file)
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+import html
+import logging
+import os
+import re
 
 
 class PrioritizedAssignment(TypedDict):
@@ -36,6 +45,9 @@ class AssignmentReminders:
         command = self.bot.tree.command()(self.assignments)
 
         command.autocomplete("course")(self.assignments_course_autocomplete)
+
+        # /reminders and friends, plus the loop that sends reminder DMs
+        self.start_reminders()
 
     # Assignments command to get upcoming Canvas assignments
     @app_commands.describe(
@@ -258,6 +270,395 @@ class AssignmentReminders:
         except Exception as e:
             print(f"Course autocomplete error: {e}")
             return []
+
+    # ===== reminder commands + background loop =====
+
+    def start_reminders(self) -> None:
+        """
+        Register the reminder commands and start the background loop that
+        sends reminder DMs. Called from :meth:`register_commands`, which
+        runs inside the bot's ``setup_hook``.
+
+        The loop checks Canvas every ``NOTIFY_INTERVAL_MINUTES`` minutes
+        (an optional ``.env`` setting, default 5).
+        """
+        tree = self.bot.tree
+
+        tree.command(
+            name="reminders",
+            description="Turn assignment reminders on or off and choose when they're sent",
+        )(self.reminders)
+
+        tree.command(
+            name="announcement_dms",
+            description="Get a DM when a new Canvas announcement is posted",
+        )(self.announcement_dms)
+
+        tree.command(
+            name="notification_settings",
+            description="Show your reminder settings",
+        )(self.notification_settings)
+
+        mute = tree.command(
+            name="mute_course", description="Stop reminders for one course"
+        )(self.mute_course)
+        mute.autocomplete("course")(self.course_id_autocomplete)
+
+        unmute = tree.command(
+            name="unmute_course", description="Restart reminders for a muted course"
+        )(self.unmute_course)
+        unmute.autocomplete("course")(self.course_id_autocomplete)
+
+        tree.command(
+            name="test_notification",
+            description="Send yourself a test reminder DM",
+        )(self.test_notification)
+
+        # created here, not in __init__, so building the class in tests
+        # doesn't create a loop
+        notifier = ReminderNotifier(self.bot.backend, CanvasFeed(), self.send_dm)
+
+        @tasks.loop(minutes=DEFAULT_INTERVAL_MINUTES)
+        async def reminder_loop() -> None:
+            await notifier.run_once()
+
+        @reminder_loop.before_loop
+        async def before_reminder_loop() -> None:
+            await self.bot.wait_until_ready()
+            reminder_loop.change_interval(minutes=notify_interval_minutes())
+
+        self.reminder_loop = reminder_loop
+        reminder_loop.start()
+
+    async def send_dm(self, discord_id: int, text: str) -> bool:
+        """
+        DM a user. Returns False instead of raising if Discord refuses
+        (for example the user turned off DMs from server members).
+        """
+        try:
+            user = self.bot.get_user(discord_id) or await self.bot.fetch_user(
+                discord_id
+            )
+            await user.send(
+                fit_discord_message(text),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return True
+        except discord.Forbidden:
+            log.info("Can't DM user %s (DMs closed or bot blocked)", discord_id)
+        except discord.HTTPException as e:
+            log.warning("Failed to DM user %s: %s", discord_id, e)
+        return False
+
+    @app_commands.describe(
+        enabled="Whether to DM you before assignments are due",
+        lead_times="How long before the due date, e.g. '1d, 2h' or '3d 1d 30m' (max 5)",
+    )
+    async def reminders(
+        self,
+        interaction: discord.Interaction,
+        enabled: bool,
+        lead_times: Optional[str] = None,
+    ) -> None:
+        """
+        Turn assignment reminders on or off and choose when they're sent.
+
+        :param interaction: The Discord interaction that triggered the command.
+        :type interaction: discord.Interaction
+        :param enabled: Whether reminders should be on.
+        :type enabled: bool
+        :param lead_times: How long before each due date to remind, e.g. "1d, 2h".
+        :type lead_times: str | None
+        """
+        await interaction.response.defer(ephemeral=True)
+
+        parsed: Optional[list[int]] = None
+        if lead_times is not None:
+            try:
+                parsed = parse_lead_times(lead_times)
+            except LeadTimeError as e:
+                await interaction.followup.send(str(e), ephemeral=True)
+                return
+
+        # CWE-306: only turn reminders on for a verified Canvas account.
+        # Turning them off is always allowed (Discord already verified who asked).
+        if enabled:
+            try:
+                await self.authenticate_canvas_user(interaction.user.id)
+            except CanvasAuthError as e:
+                await interaction.followup.send(str(e), ephemeral=True)
+                return
+
+        backend = self.bot.backend
+        current = backend.get_notification_settings(interaction.user.id)
+        if enabled and parsed is None and (current is None or not current.lead_times):
+            parsed = list(DEFAULT_LEAD_MINUTES)
+
+        settings = backend.update_notification_settings(
+            interaction.user.id, reminders_enabled=enabled, lead_times=parsed
+        )
+        if settings is None:
+            await interaction.followup.send(NOT_LINKED, ephemeral=True)
+            return
+
+        if enabled:
+            times = ", ".join(format_lead_time(m) for m in settings.lead_times)
+            message = (
+                f"✅ Assignment reminders are on. I'll DM you {times} before "
+                "anything is due (skipping work you've already submitted)."
+            )
+        else:
+            message = "🔕 Assignment reminders are off."
+
+        await interaction.followup.send(message, ephemeral=True)
+
+    @app_commands.describe(enabled="Whether to DM you new Canvas announcements")
+    async def announcement_dms(
+        self, interaction: discord.Interaction, enabled: bool
+    ) -> None:
+        """
+        Turn DMs for new Canvas announcements on or off.
+
+        :param interaction: The Discord interaction that triggered the command.
+        :type interaction: discord.Interaction
+        :param enabled: Whether announcement DMs should be on.
+        :type enabled: bool
+        """
+        await interaction.response.defer(ephemeral=True)
+
+        # CWE-306: only turn announcement DMs on for a verified Canvas account
+        if enabled:
+            try:
+                await self.authenticate_canvas_user(interaction.user.id)
+            except CanvasAuthError as e:
+                await interaction.followup.send(str(e), ephemeral=True)
+                return
+
+        # start from now so turning this on doesn't flood old announcements
+        settings = self.bot.backend.update_notification_settings(
+            interaction.user.id,
+            announcements_enabled=enabled,
+            announcements_since=datetime.now(timezone.utc) if enabled else None,
+        )
+        if settings is None:
+            await interaction.followup.send(NOT_LINKED, ephemeral=True)
+            return
+
+        await interaction.followup.send(
+            (
+                "✅ I'll DM you new announcements from your Canvas courses."
+                if enabled
+                else "🔕 Announcement DMs are off."
+            ),
+            ephemeral=True,
+        )
+
+    async def notification_settings(self, interaction: discord.Interaction) -> None:
+        """
+        Show the user's reminder settings.
+
+        :param interaction: The Discord interaction that triggered the command.
+        :type interaction: discord.Interaction
+        """
+        settings = self.bot.backend.get_notification_settings(interaction.user.id)
+
+        if settings is None:
+            await interaction.response.send_message(
+                "You don't have any reminders set up yet.\n"
+                "Try `/reminders enabled:True lead_times:1d, 2h`.",
+                ephemeral=True,
+            )
+            return
+
+        if settings.reminders_enabled and settings.lead_times:
+            times = ", ".join(format_lead_time(m) for m in settings.lead_times)
+            reminders = f"On, {times} before each due date"
+        else:
+            reminders = "Off"
+
+        muted = (
+            ", ".join(f"`{c}`" for c in sorted(settings.muted_courses))
+            if settings.muted_courses
+            else "None"
+        )
+
+        await interaction.response.send_message(
+            "**Your notification settings**\n"
+            f"Assignment reminders: {reminders}\n"
+            f"Announcement DMs: {'On' if settings.announcements_enabled else 'Off'}\n"
+            f"Muted courses: {muted}\n\n"
+            "Notifications are sent as DMs, so keep DMs from this server turned on.",
+            ephemeral=True,
+        )
+
+    @app_commands.describe(course="The course to mute")
+    async def mute_course(self, interaction: discord.Interaction, course: str) -> None:
+        """
+        Stop reminders and announcement DMs for one course.
+
+        :param interaction: The Discord interaction that triggered the command.
+        :type interaction: discord.Interaction
+        :param course: Canvas course ID (from autocomplete) or part of the course name.
+        :type course: str
+        """
+        await self._set_muted(interaction, course, True)
+
+    @app_commands.describe(course="The course to unmute")
+    async def unmute_course(
+        self, interaction: discord.Interaction, course: str
+    ) -> None:
+        """
+        Restart reminders for a muted course.
+
+        :param interaction: The Discord interaction that triggered the command.
+        :type interaction: discord.Interaction
+        :param course: Canvas course ID (from autocomplete) or part of the course name.
+        :type course: str
+        """
+        await self._set_muted(interaction, course, False)
+
+    async def authenticate_canvas_user(self, discord_id: int) -> str:
+        """
+        CWE-306: Missing Authentication for Critical Function.
+
+        Confirm that a Discord user has a linked Canvas account AND that
+        Canvas still accepts their access token, before running a critical
+        function that acts on their Canvas account (turning on reminders or
+        announcement DMs, muting courses).
+
+        Discord already authenticates *who* ran a slash command
+        (``interaction.user.id`` can't be faked), but /link saves whatever is
+        DMed to the bot without checking it, so a stored token may be wrong,
+        expired or deleted. This checks it with Canvas itself.
+
+        :param discord_id: Discord snowflake ID of the user (from ``interaction.user.id``).
+        :type discord_id: int
+        :return: The user's verified Canvas access token.
+        :rtype: str
+        :raises CanvasAuthError: If the user isn't linked, Canvas rejects the
+            token, or Canvas can't be reached to check it.
+        """
+        user = self.bot.backend.get_user(discord_id=discord_id)
+        if user is None or not user.access_token:
+            raise CanvasAuthError(NOT_LINKED)
+
+        api_key = str(user.access_token)
+
+        feed = CanvasFeed()
+        try:
+            valid = await feed.verify_token(api_key)
+        except Exception as e:
+            log.warning("Couldn't verify Canvas token for %s: %s", discord_id, e)
+            raise CanvasAuthError(CANVAS_UNREACHABLE) from e
+        finally:
+            await feed.close()
+
+        if not valid:
+            raise CanvasAuthError(TOKEN_REJECTED)
+
+        return api_key
+
+    async def _get_canvas_courses(self, discord_id: int) -> dict[int, str] | None:
+        """The user's active Canvas courses (ID -> name), or None if not linked."""
+        user = self.bot.backend.get_user(discord_id=discord_id)
+        if user is None or not user.access_token:
+            return None
+
+        feed = CanvasFeed()
+        try:
+            return await feed.get_courses(str(user.access_token))
+        finally:
+            await feed.close()
+
+    async def _set_muted(
+        self, interaction: discord.Interaction, course: str, mute: bool
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+
+        # CWE-306: changing notification settings requires a verified Canvas account
+        try:
+            api_key = await self.authenticate_canvas_user(interaction.user.id)
+        except CanvasAuthError as e:
+            await interaction.followup.send(str(e), ephemeral=True)
+            return
+
+        feed = CanvasFeed()
+        try:
+            courses = await feed.get_courses(api_key)
+        except Exception as e:
+            log.warning("Course lookup failed: %s", e)
+            await interaction.followup.send(
+                "Couldn't reach Canvas to look up that course. Try again later.",
+                ephemeral=True,
+            )
+            return
+        finally:
+            await feed.close()
+
+        resolved = resolve_course(course, courses)
+        if resolved is None:
+            await interaction.followup.send(
+                f"Couldn't find an active course matching `{course}`.", ephemeral=True
+            )
+            return
+
+        course_id, name = resolved
+        settings = self.bot.backend.get_notification_settings(interaction.user.id)
+        muted = set(settings.muted_courses) if settings else set()
+        if mute:
+            muted.add(course_id)
+        else:
+            muted.discard(course_id)
+
+        self.bot.backend.update_notification_settings(
+            interaction.user.id, muted_courses=muted
+        )
+        await interaction.followup.send(
+            f"🔕 Muted **{name}**." if mute else f"🔔 Unmuted **{name}**.",
+            ephemeral=True,
+        )
+
+    async def course_id_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        """
+        Course suggestions for /mute_course and /unmute_course. The value
+        sent back is the Canvas course ID, so courses with similar names
+        can't be confused.
+        """
+        try:
+            courses = await self._get_canvas_courses(interaction.user.id)
+        except Exception as e:
+            log.warning("Course autocomplete failed: %s", e)
+            return []
+
+        return [
+            app_commands.Choice(name=name[:100], value=str(course_id))
+            for course_id, name in (courses or {}).items()
+            if current.lower() in name.lower()
+        ][:25]
+
+    async def test_notification(self, interaction: discord.Interaction) -> None:
+        """
+        Send the user a test DM, to check reminders can reach them.
+
+        :param interaction: The Discord interaction that triggered the command.
+        :type interaction: discord.Interaction
+        """
+        await interaction.response.defer(ephemeral=True)
+        delivered = await self.send_dm(
+            interaction.user.id,
+            "👋 This is a test notification from NudgeBot. Reminders will look like this!",
+        )
+        await interaction.followup.send(
+            (
+                "Sent! Check your DMs."
+                if delivered
+                else "I couldn't DM you. Turn on *Direct Messages* in this server's "
+                "Privacy Settings, then try again."
+            ),
+            ephemeral=True,
+        )
 
 
 class AssignmentPriorityList:
@@ -1070,3 +1471,772 @@ class SubmissionStatus:
         if submitted_at <= due:
             return "submitted"
         return "late"
+
+
+# =====================================================================
+# Assignment reminders
+#
+# Everything below is used by AssignmentReminders (/reminders,
+# /announcement_dms, /notification_settings, /mute_course,
+# /unmute_course, /test_notification) and the background loop that DMs
+# reminders. Settings are stored with BackendConnection
+# (NotificationSetting and SentNotification in backend/models.py).
+#
+# Upcoming work comes from the Canvas planner (/api/v1/planner/items)
+# instead of /users/self/upcoming_events, because the planner accepts any
+# date window (lead times up to two weeks), includes quizzes and graded
+# discussions, and reports whether *this* user submitted.
+# =====================================================================
+
+log = logging.getLogger("nudgebot.reminders")
+
+DISCORD_MESSAGE_LIMIT = 2000
+DEFAULT_INTERVAL_MINUTES = 5
+
+NOT_LINKED = "You haven't linked your Canvas account yet. Use /link to get started."
+
+TOKEN_REJECTED = (
+    "Canvas didn't accept your saved access token (it may have expired or been "
+    "deleted). Create a new token in Canvas, run /link, and DM me only the new token."
+)
+
+CANVAS_UNREACHABLE = "Couldn't reach Canvas to check your account. Try again later."
+
+TOKEN_REJECTED_DM = (
+    "⚠️ I paused your NudgeBot reminders because Canvas stopped accepting your "
+    "access token. Create a new token in Canvas, run /link, then turn reminders "
+    "back on with `/reminders enabled:True`."
+)
+
+
+class CanvasAuthError(Exception):
+    """
+    CWE-306: raised when a user can't be authenticated with Canvas, so a
+    critical function (one that uses their Canvas account) must not run.
+    The message is safe to show to the user.
+    """
+
+
+def is_canvas_auth_error(error: BaseException) -> bool:
+    """
+    CWE-306: whether an error means Canvas rejected the access token (HTTP 401).
+
+    :param error: An exception raised while calling the Canvas API.
+    :type error: BaseException
+    :rtype: bool
+    """
+    return (
+        isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 401
+    )
+
+
+def notify_interval_minutes() -> float:
+    """
+    How often the reminder loop checks Canvas, from the optional
+    ``NOTIFY_INTERVAL_MINUTES`` setting in ``.env``. Blank or invalid
+    values fall back to the default; the minimum is 1 minute.
+    """
+    try:
+        minutes = float(
+            os.environ.get("NOTIFY_INTERVAL_MINUTES") or DEFAULT_INTERVAL_MINUTES
+        )
+    except ValueError:
+        minutes = DEFAULT_INTERVAL_MINUTES
+    return max(minutes, 1.0)
+
+
+def fit_discord_message(text: str) -> str:
+    """Trim text to Discord's message length limit."""
+    if len(text) <= DISCORD_MESSAGE_LIMIT:
+        return text
+    return text[: DISCORD_MESSAGE_LIMIT - 1] + "…"
+
+
+def resolve_course(course: str, courses: dict[int, str]) -> tuple[int, str] | None:
+    """
+    Turn the course option of /mute_course into (course ID, name).
+
+    :param course: A Canvas course ID (what autocomplete sends) or part of
+        a course name (if the user typed instead of picking).
+    :param courses: The user's courses, Canvas course ID -> name.
+    """
+    text = course.strip()
+    if text.isdigit() and int(text) in courses:
+        return int(text), courses[int(text)]
+    for course_id, name in courses.items():
+        if text.lower() in name.lower():
+            return course_id, name
+    return None
+
+
+# limits on the lead times a user can set
+MIN_LEAD_MINUTES = 5
+MAX_LEAD_MINUTES = 14 * 24 * 60  # two weeks
+MAX_LEAD_TIMES = 5
+
+# what new users get when they turn reminders on without picking times
+DEFAULT_LEAD_MINUTES = [24 * 60, 60]  # 1 day and 1 hour before
+
+_UNIT_MINUTES = {"m": 1, "h": 60, "d": 24 * 60, "w": 7 * 24 * 60}
+_LEAD_TOKEN = re.compile(r"^(\d+)\s*([mhdw])$")
+
+
+class LeadTimeError(ValueError):
+    """Raised when a user's lead time string can't be understood."""
+
+
+def parse_lead_times(text: str) -> list[int]:
+    """
+    Turn a string like ``"1d, 2h 30m"`` into a list of minutes.
+
+    Each lead time is a number followed by a unit: ``m`` (minutes),
+    ``h`` (hours), ``d`` (days) or ``w`` (weeks). Lead times are
+    separated by commas or spaces. Duplicates are removed and the result
+    is sorted from longest to shortest.
+
+    :param text: The text the user typed.
+    :type text: str
+    :return: Lead times in minutes, longest first.
+    :rtype: list[int]
+    :raises LeadTimeError: If the text is empty, a piece can't be parsed,
+        a value is out of range, or there are too many lead times.
+    """
+    pieces = [p for p in re.split(r"[,\s]+", text.strip().lower()) if p]
+
+    if not pieces:
+        raise LeadTimeError("Give at least one lead time, like `1d` or `2h`.")
+
+    minutes: set[int] = set()
+    for piece in pieces:
+        match = _LEAD_TOKEN.match(piece)
+        if match is None:
+            raise LeadTimeError(
+                f"`{piece}` isn't a lead time. Use a number and a unit, "
+                "like `30m`, `2h`, `1d` or `1w`."
+            )
+
+        value = int(match.group(1)) * _UNIT_MINUTES[match.group(2)]
+        if not MIN_LEAD_MINUTES <= value <= MAX_LEAD_MINUTES:
+            raise LeadTimeError(
+                f"`{piece}` is out of range. Lead times must be between "
+                f"{format_lead_time(MIN_LEAD_MINUTES)} and "
+                f"{format_lead_time(MAX_LEAD_MINUTES)}."
+            )
+        minutes.add(value)
+
+    if len(minutes) > MAX_LEAD_TIMES:
+        raise LeadTimeError(f"You can set at most {MAX_LEAD_TIMES} lead times.")
+
+    return sorted(minutes, reverse=True)
+
+
+def format_lead_time(minutes: int) -> str:
+    """
+    Turn a number of minutes into short text, e.g. ``1500`` -> ``"1d 1h"``.
+
+    :param minutes: Number of minutes.
+    :type minutes: int
+    :rtype: str
+    """
+    parts = []
+    for unit, size in (("d", 24 * 60), ("h", 60), ("m", 1)):
+        amount, minutes = divmod(minutes, size)
+        if amount:
+            parts.append(f"{amount}{unit}")
+    return " ".join(parts) or "0m"
+
+
+@dataclass(frozen=True)
+class UpcomingAssignment:
+    """
+    The pieces of a Canvas assignment (or quiz / graded discussion) needed
+    to send a reminder.
+
+    :param item_id: Unique ID for the item, e.g. ``"assignment-123"`` or
+        ``"quiz-45"`` (Canvas IDs are only unique within a type).
+    :param name: Assignment name.
+    :param course_id: Canvas course ID.
+    :param course_name: Course name to show in the reminder.
+    :param due_at: When the assignment is due (timezone aware).
+    :param url: Link to the assignment on Canvas, if there is one.
+    :param submitted: Whether the user already submitted it (or marked it
+        done in their Canvas planner).
+    """
+
+    item_id: str
+    name: str
+    course_id: int
+    course_name: str
+    due_at: datetime
+    url: str | None = None
+    submitted: bool = False
+
+
+@dataclass(frozen=True)
+class DueReminder:
+    """
+    A reminder that should be sent now.
+
+    :param assignment: The assignment the reminder is for.
+    :param lead_minutes: The lead time that triggered it (the shortest one
+        that has passed, so the message matches how close the deadline is).
+    :param keys: Every sent-notification key to record once it is
+        delivered. Several lead times can pass at once (for example when
+        the bot was offline), and the user only gets one message for them.
+    """
+
+    assignment: UpcomingAssignment
+    lead_minutes: int
+    keys: tuple[str, ...]
+
+
+def reminder_key(assignment: UpcomingAssignment, lead_minutes: int) -> str:
+    """
+    Key used to remember that a reminder was sent.
+
+    The due date is part of the key, so if a professor moves the deadline
+    the user is reminded again about the new one.
+    """
+    return f"{assignment.item_id}:{int(assignment.due_at.timestamp())}:{lead_minutes}"
+
+
+def select_due_reminders(
+    assignments: list[UpcomingAssignment],
+    lead_times: list[int],
+    now: datetime,
+    already_sent: set[str],
+    muted_course_ids: set[int] | None = None,
+) -> list[DueReminder]:
+    """
+    Decide which assignment reminders should go out right now.
+
+    A lead time "passes" once ``now >= due_at - lead``. For each
+    assignment, every passed lead time that hasn't been sent yet is
+    grouped into a single reminder, so a user never gets several
+    messages for the same assignment at once.
+
+    Assignments that are already submitted, already due, or in a muted
+    course are skipped.
+
+    :param assignments: The user's upcoming assignments.
+    :param lead_times: The user's lead times in minutes.
+    :param now: The current time (timezone aware).
+    :param already_sent: Keys from :func:`reminder_key` already sent.
+    :param muted_course_ids: Canvas course IDs the user muted.
+    :return: Reminders to send, soonest deadline first.
+    :rtype: list[DueReminder]
+    """
+    muted = muted_course_ids or set()
+    reminders: list[DueReminder] = []
+
+    for assignment in assignments:
+        if assignment.submitted or assignment.course_id in muted:
+            continue
+        if assignment.due_at <= now:
+            continue
+
+        passed = [
+            lead
+            for lead in lead_times
+            if now >= assignment.due_at - timedelta(minutes=lead)
+        ]
+        unsent = [
+            lead
+            for lead in passed
+            if reminder_key(assignment, lead) not in already_sent
+        ]
+        if not unsent:
+            continue
+
+        reminders.append(
+            DueReminder(
+                assignment=assignment,
+                lead_minutes=min(passed),
+                keys=tuple(reminder_key(assignment, lead) for lead in unsent),
+            )
+        )
+
+    reminders.sort(key=lambda r: r.assignment.due_at)
+    return reminders
+
+
+def format_reminder(reminder: DueReminder) -> str:
+    """
+    Build the DM text for an assignment reminder.
+
+    Uses Discord timestamps (``<t:...>``) so each user sees the due date
+    in their own time zone, the same way /assignments does.
+    """
+    a = reminder.assignment
+    timestamp = int(a.due_at.timestamp())
+    title = f"[{a.name}]({a.url})" if a.url else a.name
+
+    return (
+        f"⏰ **Reminder:** {title} is due <t:{timestamp}:R>\n"
+        f"Course: `{a.course_name}`\n"
+        f"Due: <t:{timestamp}:F>"
+    )
+
+
+_TAG = re.compile(r"<[^>]+>")
+_BLANK_LINES = re.compile(r"\n\s*\n+")
+
+
+def html_to_text(message: str | None, limit: int = 1500) -> str:
+    """
+    Make a Canvas announcement body (HTML) readable in Discord.
+
+    This is a simple tag strip, not a full HTML converter, which is
+    enough for a preview with a link back to Canvas.
+
+    :param message: The HTML body from Canvas.
+    :param limit: Maximum length; longer text is cut with "…".
+    """
+    if not message:
+        return ""
+
+    text = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</li>", "\n", message)
+    text = html.unescape(_TAG.sub("", text))
+    text = _BLANK_LINES.sub("\n\n", text).strip()
+
+    if len(text) > limit:
+        text = text[: limit - 1].rstrip() + "…"
+    return text
+
+
+def format_announcement(
+    title: str,
+    course_name: str,
+    message: str | None,
+    url: str | None,
+    ping_everyone: bool = False,
+) -> str:
+    """
+    Build the Discord text for a Canvas announcement.
+
+    Used both for personal DMs and for the course channels that
+    professors set up with /setup_announcements.
+    """
+    header = f"📢 **{course_name}: {title}**"
+    if ping_everyone:
+        header = f"@everyone\n{header}"
+
+    lines = [header]
+    body = html_to_text(message)
+    if body:
+        lines.append(body)
+    if url:
+        lines.append(f"[Read on Canvas]({url})")
+
+    return "\n\n".join(lines)
+
+
+CANVAS_BASE_URL = "https://canvas.ou.edu"
+
+# planner item types that have a due date worth reminding about
+REMINDABLE_TYPES = {"assignment", "quiz", "discussion_topic"}
+
+
+def parse_canvas_date(value: Any) -> datetime | None:
+    """Parse a Canvas ISO 8601 timestamp, returning None if it's missing or bad."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _absolute_url(url: Any) -> str | None:
+    """Planner ``html_url`` values are sometimes relative (``/courses/1/...``)."""
+    if not isinstance(url, str) or not url:
+        return None
+    if url.startswith("/"):
+        return CANVAS_BASE_URL + url
+    return url
+
+
+def planner_item_to_assignment(
+    item: dict[str, Any], course_names: dict[int, str]
+) -> UpcomingAssignment | None:
+    """
+    Convert one Canvas planner item into an :class:`UpcomingAssignment`.
+
+    Returns None for items that can't be reminded about (planner notes,
+    calendar events, items without a due date, etc.).
+
+    :param item: One element of the ``/planner/items`` response.
+    :param course_names: Canvas course ID -> course name.
+    """
+    plannable_type = item.get("plannable_type")
+    if plannable_type not in REMINDABLE_TYPES:
+        return None
+
+    plannable = item.get("plannable")
+    if not isinstance(plannable, dict):
+        plannable = {}
+
+    due_at = parse_canvas_date(plannable.get("due_at")) or parse_canvas_date(
+        item.get("plannable_date")
+    )
+    if due_at is None:
+        return None
+
+    plannable_id = item.get("plannable_id")
+    if plannable_id is None:
+        return None
+
+    try:
+        course_id = int(item.get("course_id") or 0)
+    except (TypeError, ValueError):
+        course_id = 0
+
+    course_name = (
+        course_names.get(course_id) or item.get("context_name") or "Unknown Course"
+    )
+
+    # submissions is False when there's nothing to submit, otherwise a dict
+    submissions = item.get("submissions")
+    submitted = isinstance(submissions, dict) and bool(
+        submissions.get("submitted") or submissions.get("excused")
+    )
+
+    # the user can also check items off in their Canvas planner
+    override = item.get("planner_override")
+    if isinstance(override, dict) and override.get("marked_complete"):
+        submitted = True
+
+    name = plannable.get("title") or plannable.get("name") or "Unnamed Assignment"
+
+    return UpcomingAssignment(
+        item_id=f"{plannable_type}-{plannable_id}",
+        name=str(name),
+        course_id=course_id,
+        course_name=str(course_name),
+        due_at=due_at,
+        url=_absolute_url(item.get("html_url")),
+        submitted=submitted,
+    )
+
+
+class CanvasFeed:
+    """
+    Small wrapper around the Canvas endpoints the notifier needs.
+
+    One instance is shared by the notifier loop; it keeps a single
+    ``httpx.AsyncClient`` so connections are reused across users.
+
+    :param base_url: Canvas base URL, e.g. ``https://canvas.ou.edu``.
+    :param timeout: Request timeout in seconds.
+    """
+
+    def __init__(self, base_url: str = CANVAS_BASE_URL, timeout: float = 20.0):
+        self.base_url = base_url.rstrip("/")
+        self._http = httpx.AsyncClient(timeout=timeout)
+
+    async def close(self) -> None:
+        await self._http.aclose()
+
+    async def _get(self, api_key: str, path: str, params: Any = None) -> Any:
+        response = await self._http.get(
+            f"{self.base_url}/api/v1{path}",
+            headers={"Authorization": f"Bearer {api_key}"},
+            params=params,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    async def verify_token(self, api_key: str) -> bool:
+        """
+        CWE-306: ask Canvas whether an access token is valid, by requesting
+        the profile of the user it belongs to (``/users/self``).
+
+        :param api_key: The Canvas access token to check.
+        :type api_key: str
+        :return: True if Canvas accepts the token, False if Canvas rejects it (401).
+        :rtype: bool
+        :raises httpx.HTTPError: If Canvas can't be reached or returns another error.
+        """
+        response = await self._http.get(
+            f"{self.base_url}/api/v1/users/self",
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+        if response.status_code == 401:
+            return False
+        response.raise_for_status()
+        return True
+
+    async def get_courses(self, api_key: str) -> dict[int, str]:
+        """Return the user's active courses as Canvas course ID -> name."""
+        data = await self._get(
+            api_key,
+            "/courses",
+            {"per_page": "100", "enrollment_state": "active"},
+        )
+        return {
+            int(c["id"]): c.get("name") or c.get("course_code") or "Unnamed Course"
+            for c in data
+            if isinstance(c, dict) and "id" in c
+        }
+
+    async def get_upcoming_assignments(
+        self,
+        api_key: str,
+        course_names: dict[int, str],
+        now: datetime,
+        window: timedelta,
+    ) -> list[UpcomingAssignment]:
+        """
+        Fetch work due between ``now`` and ``now + window``.
+
+        :param window: How far ahead to look. Should be at least the
+            user's longest lead time.
+        """
+        data = await self._get(
+            api_key,
+            "/planner/items",
+            {
+                "start_date": now.astimezone(timezone.utc).isoformat(),
+                "end_date": (now + window).astimezone(timezone.utc).isoformat(),
+                "per_page": "100",
+            },
+        )
+
+        results = []
+        for item in data if isinstance(data, list) else []:
+            if not isinstance(item, dict):
+                continue
+            assignment = planner_item_to_assignment(item, course_names)
+            if assignment is not None:
+                results.append(assignment)
+        return results
+
+    async def get_announcements(
+        self, api_key: str, course_ids: list[int], since: datetime
+    ) -> list[dict[str, Any]]:
+        """
+        Fetch announcements posted since ``since`` in the given courses.
+
+        :return: Raw Canvas announcement objects (``id``, ``title``,
+            ``message``, ``posted_at``, ``html_url``, ``context_code``),
+            oldest first.
+        """
+        if not course_ids:
+            return []
+
+        params: list[tuple[str, str]] = [
+            ("context_codes[]", f"course_{cid}") for cid in course_ids
+        ]
+        params += [
+            ("start_date", since.astimezone(timezone.utc).isoformat()),
+            ("end_date", datetime.now(timezone.utc).isoformat()),
+            ("per_page", "50"),
+        ]
+
+        data = await self._get(api_key, "/announcements", params)
+        announcements = (
+            [a for a in data if isinstance(a, dict)] if isinstance(data, list) else []
+        )
+
+        def posted(a: dict[str, Any]) -> datetime:
+            return parse_canvas_date(a.get("posted_at")) or since
+
+        announcements.sort(key=posted)
+        return announcements
+
+
+def course_id_from_context(context_code: Any) -> int | None:
+    """Turn ``"course_123"`` into ``123``."""
+    if isinstance(context_code, str) and context_code.startswith("course_"):
+        rest = context_code[len("course_") :]
+        if rest.isdigit():
+            return int(rest)
+    return None
+
+
+# DM a user: (discord_id, text) -> True if it was delivered
+SendDM = Callable[[int, str], Awaitable[bool]]
+
+# how far back to re-check for announcements, in case one shows up in
+# Canvas a little after its posted_at time (dedup keys stop repeats)
+ANNOUNCEMENT_OVERLAP = timedelta(days=1)
+
+# forget sent-notification records after this long (must be longer than
+# the max lead time and the announcement overlap)
+SENT_RETENTION = timedelta(days=30)
+
+
+class ReminderNotifier:
+    """
+    Checks Canvas and DMs every user whatever reminders are due.
+
+    It doesn't import anything from Discord: the bot passes in a function
+    that DMs a user, which keeps this class easy to unit test with fakes.
+
+    Every run (every few minutes, see :meth:`AssignmentReminders.register_commands`) it:
+
+    1. sends due assignment reminders to users who turned them on,
+    2. DMs new Canvas announcements to users who turned those on.
+
+    :param backend: The bot's :class:`backend.backend.BackendConnection`.
+    :param feed: Canvas access, normally a :class:`CanvasFeed`.
+    :param send_dm: Function that DMs a Discord user.
+    :param clock: Returns the current time; tests replace it.
+    """
+
+    def __init__(
+        self,
+        backend: Any,
+        feed: Any,
+        send_dm: SendDM,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    ):
+        self.backend = backend
+        self.feed = feed
+        self.send_dm = send_dm
+        self.clock = clock
+        self._last_prune: datetime | None = None
+
+    async def run_once(self) -> None:
+        """
+        Do one full pass. Errors for one user are logged and skipped so
+        they can't stop everyone else's notifications.
+        """
+        for settings in self.backend.get_active_notification_settings():
+            try:
+                await self.notify_user(settings)
+            except Exception:
+                log.exception("Notifications failed for user %s", settings.discord_id)
+
+        # clean up old sent-notification records about once a day
+        now = self.clock()
+        if self._last_prune is None or now - self._last_prune > timedelta(days=1):
+            self.backend.prune_sent_notifications(now - SENT_RETENTION)
+            self._last_prune = now
+
+    async def notify_user(self, settings: Any) -> None:
+        """Send one user any reminders and announcement DMs that are due."""
+        user = self.backend.get_user(discord_id=settings.discord_id)
+        if user is None or not user.access_token:
+            return
+        api_key = str(user.access_token)
+
+        now = self.clock()
+
+        # CWE-306: if Canvas rejects the stored token, stop using it
+        try:
+            courses = await self.feed.get_courses(api_key)
+        except Exception as e:
+            if is_canvas_auth_error(e):
+                await self._pause_for_rejected_token(settings)
+                return
+            raise
+
+        if settings.reminders_enabled and settings.lead_times:
+            delivered = await self._send_reminders(settings, api_key, courses, now)
+            if not delivered:
+                return  # DMs are closed; don't try announcements either
+
+        if settings.announcements_enabled:
+            await self._send_announcement_dms(settings, api_key, courses, now)
+
+    async def _pause_for_rejected_token(self, settings: Any) -> None:
+        """
+        CWE-306: Canvas rejected a user's access token, so the bot can no
+        longer authenticate as them. Turn their notifications off (their lead
+        times and muted courses are kept) so the loop stops sending the bad
+        token to Canvas every few minutes, and tell them how to fix it.
+        """
+        log.info(
+            "Canvas rejected the token for %s; pausing notifications",
+            settings.discord_id,
+        )
+        self.backend.update_notification_settings(
+            settings.discord_id,
+            reminders_enabled=False,
+            announcements_enabled=False,
+        )
+        await self.send_dm(settings.discord_id, TOKEN_REJECTED_DM)
+
+    async def _send_reminders(
+        self, settings: Any, api_key: str, courses: dict[int, str], now: datetime
+    ) -> bool:
+        """
+        :return: False if a DM couldn't be delivered (user blocked DMs).
+        """
+        # look a bit past the longest lead time
+        window = timedelta(minutes=max(settings.lead_times)) + timedelta(hours=1)
+        assignments = await self.feed.get_upcoming_assignments(
+            api_key, courses, now, window
+        )
+
+        candidate_keys = [
+            reminder_key(assignment, lead)
+            for assignment in assignments
+            for lead in settings.lead_times
+        ]
+        already_sent = self.backend.filter_sent_notifications(
+            settings.discord_id, "reminder", candidate_keys
+        )
+
+        for reminder in select_due_reminders(
+            assignments,
+            settings.lead_times,
+            now,
+            already_sent,
+            settings.muted_courses,
+        ):
+            if not await self.send_dm(settings.discord_id, format_reminder(reminder)):
+                return False
+            self.backend.mark_notifications_sent(
+                settings.discord_id, "reminder", reminder.keys
+            )
+        return True
+
+    async def _send_announcement_dms(
+        self, settings: Any, api_key: str, courses: dict[int, str], now: datetime
+    ) -> None:
+        since = settings.announcements_since or now
+
+        course_ids = [cid for cid in courses if cid not in settings.muted_courses]
+        announcements = await self.feed.get_announcements(api_key, course_ids, since)
+        already_sent = self.backend.filter_sent_notifications(
+            settings.discord_id,
+            "announcement",
+            [str(a.get("id")) for a in announcements],
+        )
+
+        for announcement in announcements:
+            key = str(announcement.get("id"))
+            if key in already_sent:
+                continue
+
+            posted = parse_canvas_date(announcement.get("posted_at"))
+            if posted is not None and posted < since:
+                continue
+
+            course_id = course_id_from_context(announcement.get("context_code"))
+            text = format_announcement(
+                title=str(announcement.get("title") or "New announcement"),
+                course_name=courses.get(course_id or 0, "Canvas"),
+                message=announcement.get("message"),
+                url=announcement.get("html_url"),
+            )
+            if not await self.send_dm(settings.discord_id, text):
+                return
+            self.backend.mark_notifications_sent(
+                settings.discord_id, "announcement", [key]
+            )
+
+        # move the window forward, keeping some overlap for late arrivals
+        new_since = now - ANNOUNCEMENT_OVERLAP
+        if (
+            settings.announcements_since is None
+            or new_since > settings.announcements_since
+        ):
+            self.backend.update_notification_settings(
+                settings.discord_id, announcements_since=new_since
+            )
