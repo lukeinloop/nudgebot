@@ -789,7 +789,10 @@ class BackendConnection:
         """
         now = _to_naive_utc(datetime.now(timezone.utc))
         for key in set(keys):
-            if SentNotification.get(discord_id=discord_id, kind=kind, item_key=key) is None:
+            if (
+                SentNotification.get(discord_id=discord_id, kind=kind, item_key=key)
+                is None
+            ):
                 SentNotification(
                     discord_id=discord_id, kind=kind, item_key=key, sent_at=now
                 )
@@ -808,6 +811,7 @@ class BackendConnection:
             if sent.sent_at < cutoff:
                 sent.delete()
         self.db.commit()
+
     @db_session
     def get_upcoming_assignments(self, discord_id: int) -> list[dict[str, object]]:
         """

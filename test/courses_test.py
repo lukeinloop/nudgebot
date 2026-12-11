@@ -78,7 +78,8 @@ class TestCourses(unittest.IsolatedAsyncioTestCase):
         await courses.callback(self.interaction)
 
         self.interaction.followup.send.assert_called_once_with(
-            "No active courses found.", ephemeral=True
+            "No active courses found. Have you linked your Canvas account yet?",
+            ephemeral=True,
         )
 
     # Test 3: User has not linked Canvas
@@ -88,7 +89,8 @@ class TestCourses(unittest.IsolatedAsyncioTestCase):
         await courses.callback(self.interaction)
 
         self.interaction.followup.send.assert_called_once_with(
-            "No active courses found.", ephemeral=True
+            "No active courses found. Have you linked your Canvas account yet?",
+            ephemeral=True,
         )
 
     # Test 4: Canvas API returns an error

@@ -455,7 +455,6 @@ class TestClosePoll(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(9001, self.feature.active_polls)
         self.channel.send.assert_awaited_once()
 
-
     async def test_retry_button_added_when_someone_missed_points(self):
         await self.close()
         self.assertIsInstance(self.channel.send.call_args.kwargs["view"], RetryView)
@@ -465,7 +464,6 @@ class TestClosePoll(unittest.IsolatedAsyncioTestCase):
         self.poll.responders = [1, 2]
         await self.close()
         self.assertNotIn("view", self.channel.send.call_args.kwargs)
-
 
     async def test_retry_button_greys_out_when_it_expires(self):
         await self.close()
