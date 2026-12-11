@@ -59,6 +59,7 @@ The project currently uses the following libraries:
 - httpx
 - python-dotenv
 - cryptography
+- canvasapi
 
 #### Environment Variables
 Create a copy of the `.env-example` file and rename it to `.env`. 
@@ -112,6 +113,32 @@ NudgeBot currently supports the following slash commands.
 
 - The assignments are organized by their due dates, with the earliest deadlines shown first. Results are displayed in an ephemeral message, meaning only the user who invoked the command can see them.
   
+### `/poll` *(teachers and TAs)*
+
+- Starts a timed participation poll in the current channel. Students press the **Participate** button, and when the poll closes everyone who participated and has run `/link` gets the poll's points posted to a Canvas assignment.
+
+- Options:
+  - `question`: the question to ask (up to 300 characters)
+  - `minutes`: how long the poll stays open (1-120)
+  - `points`: points each participant gets (0.1-1000)
+  - `course_id`: the Canvas course ID (the number in the course's Canvas URL)
+  - `assignment_id`: the Canvas assignment ID (the number in the assignment's Canvas URL)
+
+- When the poll closes, the bot posts a summary saying how many participants got points, who wasn't linked to Canvas, and who Canvas returned an error for. People are listed without being pinged.
+
+- If anyone missed their points, the summary has a **Retry** button. After Canvas comes back up, the teacher relinks an expired token, or students run `/link`, the person who started the poll can press Retry to post the missing points. Only the poll creator can use it, and it works for 60 minutes after the poll closes.
+
+- A participant's existing grade on the assignment gets **replaced**, so use a separate assignment for each poll (e.g. "Participation - Nov 3").
+
+- Security (mapped to our M9-S3 CWE activity):
+  - **CWE-306 / CWE-862 (missing authentication / authorization):** `/poll` only works in servers and is hidden from members without **Manage Server** by default. Server admins can change who sees it under Server Settings > Integrations > NudgeBot. Before the poll is posted, Canvas is asked whether the person running it can edit grades in that course, so students are refused before any poll appears. Only the poll creator can press Retry.
+  - **CWE-639 (authorization bypass through user-controlled key):** each participant is matched to Canvas with their own linked token, so nobody can collect points for someone else.
+  - **CWE-20 (improper input validation):** course and assignment IDs must be numbers, so they can't change which Canvas API endpoint gets called. The question, minutes and points all have limits.
+  - **CWE-200 (exposure of sensitive information):** Canvas tokens are never printed or sent to Discord, error output only shows the error type, and the poll question and summary can't ping `@everyone` or roles.
+  - `CANVAS_URL` must be `https://`, and every Canvas request has a 10 second timeout.
+  - Running polls are kept in memory. If the bot restarts while a poll is open, that poll is lost and no points are posted.
+  - Each person can have up to 3 polls running at once.
+
 Additional commands will be documented here as they are implemented.
 
 ## Development
@@ -244,16 +271,3 @@ This repository is publicly available for course related review and collaboratio
 Unless a license is added to this repository, the source code should not be assumed to be available for reuse, modification, or redistribution.  
   
 If the project team and course instructor decide to release the project under an open source license later on, the appropriate license will be added here.
-## CI/CD
-
-**CI** (`.github/workflows/unit-tests.yml`): GitHub Actions runs `mypy` and the unit tests on every pull request to `main` and on every push to `main`.
-
-**CD** (`deploy/`): the host (a DietPi device) runs `nudge-bot-deploy.timer` every 2 minutes. It runs `deploy/deploy.sh`, which fetches `origin/main`, and if there are new commits it fast-forwards, installs `requirements.txt`, restarts the `nudge-bot` systemd service and checks the service is still running. If any step fails the checkout is rolled back so the next run retries.
-
-Setup on the host:
-```
-sudo cp deploy/systemd/*.service deploy/systemd/*.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now nudge-bot nudge-bot-deploy.timer
-```
-`dietpi` also needs passwordless sudo for `systemctl restart nudge-bot`. Require the "Unit Tests" check on `main` in GitHub branch protection so only tested code is deployed.
