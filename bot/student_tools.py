@@ -337,62 +337,14 @@ class AssignmentPriorityList:
 
         await interaction.response.defer(ephemeral=True)
 
-        # Retrieve the user's Canvas API key by using their Discord user ID
-        user = self.bot.backend.get_user(interaction.user.id)
-
-        # If the user has not linked their Canvas account, notify them
-        if not user:
-            await interaction.followup.send(
-                "You haven't linked your Canvas account yet. "
-                "Use /link to get started.",
-                ephemeral=True,
-            )
-            return
-
-        api_key = user.access_token
-
-        # canvas api endpoints
-        events_url = "https://canvas.ou.edu/api/v1/users/self/upcoming_events"
-        courses_url = "https://canvas.ou.edu/api/v1/courses"
-
-        # authenticate requests to canvas with the user's api key
-        headers = {"Authorization": f"Bearer {api_key}"}
-
-        # request up to 100 active courses
-        courses_params: dict[str, str | int] = {
-            "per_page": 100,
-            "enrollment_state": "active",
-        }
-
         try:
-            # The 20 second timeout helps prevent requests from hanging
-            async with httpx.AsyncClient(timeout=20.0) as http_client:
+            # Retrieve upcoming assignments through the backend
+            events = self.bot.backend.get_upcoming_assignments(interaction.user.id)
 
-                # Retrieve the user's upcoming Canvas events
-                events_response = await http_client.get(
-                    events_url,
-                    headers=headers,
-                )
-
-                # raise an exception if canvas returns unsuccessful status
-                events_response.raise_for_status()
-
-                events_data = events_response.json()
-
-                courses_response = await http_client.get(
-                    courses_url,
-                    headers=headers,
-                    params=courses_params,
-                )
-
-                courses_response.raise_for_status()
-
-                courses_data = courses_response.json()
-
-                # Validate external API responses before processing.
-                events = self.validate_events_response(events_data)
-
-                course_names = self.validate_courses_response(courses_data)
+            # Retrieve active courses through the backend
+            courses = self.bot.backend.get_courses_by_user(interaction.user.id)
+            # Create course ID-to-name mapping
+            course_names = {course.course_id: course.name for course in courses}
 
             # Use UTC to compare assignment deadlines
             now = datetime.now(timezone.utc)
@@ -683,120 +635,6 @@ class AssignmentPriorityList:
         )
 
         return prioritized_assignments
-
-    def validate_events_response(
-        self,
-        data: object,
-    ) -> list[dict[str, object]]:
-        """
-        Validate the overall structure of Canvas upcoming events.
-        For CWE-20
-
-        Ensures that the response is a list and does not exceed the
-        maximum permitted number of events. Invalid entries and events
-        without a valid assignment dictionary are disregarded.
-
-        This validation helps prevent unexpected, potentially malicious, external API data from
-        being processed by the application.
-
-        :param data: raw JSON response containing Canvas upcoming events.
-        :type data: object
-
-        :return: A list containing only events with valid assignment dictionaries.
-        :rtype: list[dict[str, object]]
-        """
-
-        # CWE-20: ensure the api response is a list before processing it
-        if not isinstance(data, list):
-            raise ValueError("Canvas events response must be a list.")
-
-        # limit the number of events processed to prevent really large responses
-        # from consuming an unecessary amount of resources
-        if len(data) > 1000:
-            raise ValueError("Canvas events response exceeds the size limit.")
-
-        validated_events = []
-
-        for event in data:
-
-            # Ensure each event is a dictionary
-            if not isinstance(event, dict):
-                continue
-
-            assignment = event.get("assignment")
-
-            # Only retain events containing an assignment dictionary
-            if not isinstance(assignment, dict):
-                continue
-
-            validated_events.append(event)
-
-        return validated_events
-
-    def validate_courses_response(
-        self,
-        data: object,
-    ) -> dict[int, str]:
-        """
-        Validate Canvas courses and return course ID-to-name mappings.
-        For CWE-20
-
-        Ensures that the response is a list and does not exceed the
-        maximum permitted number of courses. Invalid course entries are
-        discarded, and courses without a valid name use their course
-        code or a default name instead.
-
-        Course names are limited to 100 characters to prevent excessively
-        large values from entering Discord messages.
-
-        :param data: Raw JSON response containing Canvas course information.
-        :type data: object
-
-        :return: A dictionary mapping valid Canvas course IDs to their
-                corresponding course names.
-        :rtype: dict[int, str]
-        """
-
-        # CWE-20: ensure the API response is a list before processing it
-        if not isinstance(data, list):
-            raise ValueError("Canvas courses response must be a list.")
-
-        # limit the number of courses processed to prevent
-        # large responses from consuming uncessary recourses
-        if len(data) > 1000:
-            raise ValueError("Canvas courses response exceeds the size limit.")
-
-        course_names: dict[int, str] = {}
-
-        for course in data:
-            if not isinstance(course, dict):
-                continue
-
-            course_id = course.get("id")
-
-            # Reject booleans because bool is a subclass of int in python
-            if not isinstance(course_id, int) or isinstance(course_id, bool):
-                continue
-
-            if course_id <= 0:
-                continue
-
-            name = course.get("name")
-            course_code = course.get("course_code")
-
-            # Ensure course names are valid, non-empty strings
-            # use the course code as a fall back when name is unavailable
-            if isinstance(name, str) and name.strip():
-                course_name = name.strip()
-            elif isinstance(course_code, str) and course_code.strip():
-                course_name = course_code.strip()
-            else:
-                course_name = "Unnamed Course"
-
-            # Prevent unexpectedly large values from entering discord messages
-            course_names[course_id] = course_name[:100]
-
-        return course_names
 
 
 class SubmissionStatus:

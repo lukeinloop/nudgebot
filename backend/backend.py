@@ -275,8 +275,13 @@ class BackendConnection:
             course_id = getattr(course, "id", None)
 
             # A course ID is required to make a CanvasCourse database record
-            # skip any courses that don't have one
-            if course_id is None:
+            # skip any courses that don't have one, also confirm course ID
+            # is an integer and not a boolean or negative value
+            if (
+                not isinstance(course_id, int)
+                or isinstance(course_id, bool)
+                or course_id <= 0
+            ):
                 continue
 
             # Retrieve name and course code
@@ -284,8 +289,18 @@ class BackendConnection:
             course_code = getattr(course, "course_code", None)
 
             # Skip courses that don't contain enough information to identify them
-            if not course_name and not course_code:
-                continue
+            # Validate course name and course code
+            if isinstance(course_name, str) and course_name.strip():
+                course_name = course_name.strip()
+
+            elif isinstance(course_code, str) and course_code.strip():
+                course_name = course_code.strip()
+
+            else:
+                course_name = "Unnamed Course"
+
+            # Limit course name length
+            course_name = course_name[:100]
 
             # Create a new CanvasCourse database record or update the existing one
             #  Use the course code as a fall back if course name isn't available
@@ -678,3 +693,79 @@ class BackendConnection:
         else:
             Announcement.delete(announcement)
             return True
+
+    @db_session
+    def get_upcoming_assignments(self, discord_id: int) -> list[dict[str, object]]:
+        """
+        Retrieve upcoming assignments for a user from Canvas.
+
+        :param discord_id: Discord snowflake ID of the user.
+        :return: List of upcoming Canvas assignment events.
+        """
+
+        # Retrieve the user
+        user = self.get_user(discord_id=discord_id)
+
+        if user is None or not user.access_token:
+            return []
+
+        # Connect to Canvas
+        api = Canvas(environ["CANVAS_URL"], user.access_token)
+
+        try:
+            # Retrieve upcoming events using CanvasAPI
+            upcoming_events = list(api.get_upcoming_events())
+
+            return self.validate_events_response(upcoming_events)
+
+        except InvalidAccessToken:
+            return []
+
+    def validate_events_response(
+        self,
+        data: object,
+    ) -> list[dict[str, object]]:
+        """
+        Validate the overall structure of Canvas upcoming events.
+        For CWE-20
+
+        Ensures that the response is a list and does not exceed the
+        maximum permitted number of events. Invalid entries and events
+        without a valid assignment dictionary are disregarded.
+
+        This validation helps prevent unexpected, potentially malicious, external API data from
+        being processed by the application.
+
+        :param data: raw JSON response containing Canvas upcoming events.
+        :type data: object
+
+        :return: A list containing only events with valid assignment dictionaries.
+        :rtype: list[dict[str, object]]
+        """
+
+        # CWE-20: ensure the api response is a list before processing it
+        if not isinstance(data, list):
+            raise ValueError("Canvas events response must be a list.")
+
+        # limit the number of events processed to prevent really large responses
+        # from consuming an unecessary amount of resources
+        if len(data) > 1000:
+            raise ValueError("Canvas events response exceeds the size limit.")
+
+        validated_events = []
+
+        for event in data:
+
+            # Ensure each event is a dictionary
+            if not isinstance(event, dict):
+                continue
+
+            assignment = event.get("assignment")
+
+            # Only retain events containing an assignment dictionary
+            if not isinstance(assignment, dict):
+                continue
+
+            validated_events.append(event)
+
+        return validated_events
