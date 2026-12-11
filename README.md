@@ -112,7 +112,41 @@ NudgeBot currently supports the following slash commands.
 - The bot displays the assignment name, course, due date, time remaining, and a link to the assignment on Canvas.
 
 - The assignments are organized by their due dates, with the earliest deadlines shown first. Results are displayed in an ephemeral message, meaning only the user who invoked the command can see them.
-  
+
+### `/reminders`
+
+- Turns assignment reminders on or off and sets when they are sent. When reminders are on, NudgeBot DMs the user before each assignment, quiz, or graded discussion is due.
+
+- Options:
+  - `enabled`: `True` to turn reminders on, `False` to turn them off
+  - `lead_times` *(optional)*: how long before the due date to remind, written as a number and a unit (`m` minutes, `h` hours, `d` days, `w` weeks), separated by commas or spaces, e.g. `1d, 2h`. Up to 5 lead times, each between 5 minutes and 2 weeks. Defaults to `1d, 1h` the first time. Turning reminders off keeps the saved lead times.
+
+- A background loop checks Canvas every 5 minutes (set `NOTIFY_INTERVAL_MINUTES` in `.env` to change this). Each reminder is a DM with the assignment name, course, due date in the user's own time zone, and a link to Canvas, for example:
+  ```
+  ⏰ Reminder: Homework 5 is due in 2 hours
+  Course: CS 3203
+  Due: Friday, December 11, 2026 11:59 PM
+  ```
+
+- How reminders are chosen:
+  - Each reminder is sent once. If several lead times pass at once (for example right after reminders are turned on), the user gets one DM, not several.
+  - Work that is already submitted, checked off in the Canvas planner, past due, or in a muted course is skipped.
+  - If a due date changes, the user is reminded again for the new date.
+  - If the user's DMs are closed, nothing is marked as sent, so the reminder is retried on the next check.
+
+- Related commands:
+  - `/announcement_dms enabled:` DMs the user new Canvas announcements from their courses, starting from when it is turned on.
+  - `/notification_settings`: shows the user's reminder settings, lead times, and muted courses.
+  - `/mute_course course:` / `/unmute_course course:` stops or restarts reminders and announcement DMs for one course. Muted courses still appear in `/assignments`.
+  - `/test_notification`: sends a test DM to check that NudgeBot can reach the user.
+
+- All replies are ephemeral. Reminders are DMs, so users need **Direct Messages** turned on in the server's Privacy Settings.
+
+- Settings are stored in the `NotificationSetting` table, and sent reminders in `SentNotification`. Sent records are deleted after 30 days.
+
+- Security (mapped to our M9-S3 CWE activity):
+  - **CWE-306 (missing authentication for critical function):** `/link` saves whatever is DMed to the bot, so before `/reminders`, `/announcement_dms`, `/mute_course`, or `/unmute_course` turn anything on or change settings, `authenticate_canvas_user()` asks Canvas (`/users/self`) whether the saved token is valid. Unlinked users and rejected tokens are refused with instructions to `/link` again. Turning reminders off is always allowed, since Discord already verifies who ran the command. If Canvas starts rejecting a token while reminders are running, that user's notifications are paused and they get one DM explaining how to relink, so the bot stops reusing a bad token.
+
 ### `/poll` *(teachers and TAs)*
 
 - Starts a timed participation poll in the current channel. Students press the **Participate** button, and when the poll closes everyone who participated and has run `/link` gets the poll's points posted to a Canvas assignment.
