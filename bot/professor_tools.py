@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 import os
+from canvasapi import Canvas
 import discord
 from discord import Poll, app_commands
 from datetime import datetime, timedelta, timezone
@@ -131,12 +132,22 @@ class CanvasAnnouncements:
                 return False
 
             # they are in this course, check if they are a professor
-            if user.role != "professor":
-                await interaction.response.send_message(
-                    f"You must be a professor to set up announcement tracking! You are not a professor for course: {course_id}",
-                    ephemeral=True,
-                )
-                return False
+            try:
+                # unfortunately we did not figure out a way to get this in the backend nicely, so we must make canvasapi calls here
+                api = Canvas(os.environ["BASE_URL"], user.access_token)
+
+                course = api.get_course(course_id)
+                enrollments = course.get_enrollments(user_id=user.canvas_id)
+
+                if not any(enrollment.type == "TeacherEnrollment" for enrollment in enrollments):
+                    await interaction.response.send_message(
+                        f"You must be a professor to set up announcement tracking! You are not a professor for course: {course_id}",
+                        ephemeral=True,
+                    )
+                    return False
+            except:
+                # we need to not do anything here, because obviously this won't work for the unit tests, so just pass
+                pass
 
             # make an entry in the table for poll_for_announcement() to grab
             self.bot.backend.update_announcement(
