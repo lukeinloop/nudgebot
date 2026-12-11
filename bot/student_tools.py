@@ -697,7 +697,11 @@ class AssignmentPriorityList:
         """
         self.bot = bot
 
-        self.bot.tree.command()(self.priority_list)
+        command = self.bot.tree.command()(self.priority_list)
+
+        command.autocomplete("course")(
+            AssignmentReminders(bot).assignments_course_autocomplete
+        )
 
     # Command to create a priority list of what assignments to do first
     @app_commands.describe(
